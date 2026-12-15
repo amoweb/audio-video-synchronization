@@ -1,5 +1,7 @@
 # Audio synchronization scripts
 
+FRENCH. Sychronisation d'une piste audio avec des clips vidéos et application automatique à un projet Blender.
+
 These scripts synchronize one continuous reference recording with the audio from one or more video clips. They estimate a constant offset **and** a linear clock-rate difference for every clip.
 
 The workflow has three independent stages:
