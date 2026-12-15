@@ -1,0 +1,245 @@
+# Audio synchronization scripts
+
+These scripts synchronize one continuous reference recording with the audio from one or more video clips. They estimate a constant offset **and** a linear clock-rate difference for every clip.
+
+The workflow has three independent stages:
+
+1. **`measure_audio_drift.py`** measures synchronization and writes JSON plus a portable plain-text report.
+2. **`render_synced_audio.py`** renders one synchronized WAV per video with FFmpeg (no Blender required).
+3. **`apply_blender_sync.py`** applies the same measurements to Blender Video Sequencer strips.
+
+The measurement and rendering scripts can be used without Blender. The Blender script consumes the same JSON file but is optional.
+
+## Requirements
+
+- Python 3.9 or newer
+- [NumPy](https://numpy.org/) for `measure_audio_drift.py`
+- `ffmpeg` and `ffprobe` on `PATH` (or supplied with `--ffmpeg` / `--ffprobe`)
+- An FFmpeg build with the **`rubberband` audio filter** for `render_synced_audio.py`
+- Blender with the Video Sequencer `strips` and sound-retiming APIs for `apply_blender_sync.py`; it was originally developed against Blender 5.3
+
+Install the Python dependencies in the environment used to run the scripts:
+
+```bash
+python3 -m pip install -r scripts/requirements.txt
+```
+
+FFmpeg, FFprobe, and Blender are external applications, not Python packages, so they are not listed in `requirements.txt`.
+
+To check whether the renderer's tempo filter is available:
+
+```bash
+ffmpeg -filters | grep rubberband
+```
+
+## Easy Tkinter GUI
+
+Launch the graphical interface with the same Python environment used for the dependencies:
+
+```bash
+python3 scripts/audio_sync_gui.py
+```
+
+The GUI runs the existing scripts as subprocesses and does not replace or duplicate their synchronization logic. It has four tabs:
+
+1. **Media**: choose the reference audio, add/remove videos, and reorder them with **Move up/down**. Select a clip to edit its reference-start override. An empty first start means `0`; leave later contiguous clips empty to infer their starts, and set another value after a gap or overlap.
+2. **Measure drift**: choose the alignment JSON destination and analysis settings. The matching plain-text report is generated automatically.
+3. **Render WAV**: choose an existing alignment, WAV destination, sample rate, channel count, and bit depth.
+4. **Apply in Blender**: choose the Blender executable, input/output projects, alignment, video directory, and optional scene settings.
+
+By default, the GUI writes `alignment.json`, `alignment.txt`, and `audio-render-plan.json` directly in the selected media directory (normally the video directory). Synchronized WAV files go into its `synchronized_audio` subdirectory.
+
+Commands and their output appear in the **Activity** pane. The interface remains responsive while tasks run, and **Stop task** cancels the current process and its children. Paths containing spaces are passed directly to the scripts without shell quoting.
+
+Tkinter is included with most Python installations but may require a separate system package on Linux. For example, on Debian/Ubuntu:
+
+```bash
+sudo apt install python3-tk
+```
+
+The command-line workflows below remain available and accept the same alignment files as the GUI.
+
+## Timing model
+
+For each video, the fit is:
+
+```text
+reference_time = reference_at_video_start + slope * video_time
+```
+
+Where:
+
+- times are in seconds;
+- `reference_at_video_start` is the position in the reference recording corresponding to video time zero;
+- `slope` (`reference_seconds_per_video_second`) is the number of reference seconds consumed for each video second;
+- `clock_difference_ppm = (slope - 1) * 1,000,000`.
+
+Consequently:
+
+- **source segment duration** for a video of duration `D` is `slope * D`;
+- **playback speed in video seconds per reference second** is `1 / slope`;
+- **tempo in source seconds per output second**, as used by this renderer's FFmpeg filter chain, is `slope`.
+
+This distinction matters because different editing applications use “speed,” “rate,” and “tempo” with opposite conventions.
+
+## 1. Measure offset and drift
+
+Run the command from the project directory. List videos in the order their audio appears in the reference recording. Supply the first clip's approximate reference start with `VIDEO=COARSE_START_SECONDS`; for later **contiguous** clips, just supply `VIDEO`:
+
+```bash
+python3 scripts/measure_audio_drift.py \
+  --reference ZOOM0016.MP3 \
+  --video C0001.MP4=667.943 \
+  --video C0002.MP4 \
+  --video C0003.MP4 \
+  --video C0004.MP4 \
+  --video C0005.MP4
+```
+
+For the first clip, the coarse start is the approximate reference time corresponding to video time zero. It only needs to place the query within `--search-pad` of the correct match.
+
+For each subsequent clip without `=SECONDS`, the script uses the previous clip's fitted `reference_at_video_end` as its coarse start. This automatically accounts for the durations and fitted clock rates of all preceding clips. The JSON and text reports identify these starts as `coarse_start_source=inferred_from_previous_clip`.
+
+This inference assumes there is **no gap or overlap** between consecutive clips in the reference recording. Supply an explicit `=SECONDS` value for the first clip after a gap or overlap, or whenever clip order does not match reference order. That explicit value resets the sequence for any following clips:
+
+```bash
+  --video camera-a.mp4=120.0 \
+  --video camera-b.mp4 \
+  --video camera-after-gap.mp4=940.5 \
+  --video camera-d.mp4
+```
+
+Default outputs:
+
+```text
+alignment.json
+alignment.txt
+```
+
+Choose other locations explicitly:
+
+```bash
+python3 scripts/measure_audio_drift.py \
+  --reference /media/recorder.wav \
+  --video /media/camera-a.mp4=12.5 \
+  --video /media/camera-b.mp4 \
+  --output results/drift.json \
+  --text-output results/drift.txt
+```
+
+Useful analysis parameters:
+
+| Option | Default | Purpose |
+|---|---:|---|
+| `--sample-rate HZ` | `8000` | Mono analysis sample rate; it does not alter source files. |
+| `--query-length SECONDS` | `20` | Audio duration used for each correlation. |
+| `--search-pad SECONDS` | `1.5` | Search margin on either side of the expected match. |
+| `--query-fractions F1,F2,...` | `0.04,0.22,0.40,0.58,0.76,0.94` | Relative positions sampled in each clip. |
+| `--fit-residual-threshold-ms MS` | `5` | Residual threshold used to reject bad matches before refitting. |
+| `--min-fit-points N` | `4` | Minimum inliers needed for that refit. |
+| `--no-text-output` | off | Write JSON only. |
+
+Use `python3 scripts/measure_audio_drift.py --help` for the complete CLI. Video basenames must be unique because they identify clips in the JSON output.
+
+### Using the text report in other software
+
+The `.txt` file contains only the start and end positions in the reference audio and the computed speed for each video:
+
+```text
+C0001.MP4:
+start=667.943
+end=1942.845
+speed=1.0001
+```
+
+`start` and `end` are seconds in the reference recording. `speed` is the fitted slope in **reference seconds per video second**: `1.0` is normal speed, and multiplying it by 100 gives a percentage. If another application expects video seconds per reference second, use `1 / speed` instead.
+
+Align the source interval from `start` to `end` to the video from its beginning to its end. Detailed correlation measurements and fit diagnostics remain available in the JSON file and command/GUI activity output.
+
+### JSON structure
+
+The top-level JSON object is keyed by video basename. Every entry contains `duration`, `reference`, `reference_at_video_start`, `reference_seconds_per_video_second`, endpoint/drift diagnostics, and a `measurements` array. `render_synced_audio.py` and `apply_blender_sync.py` require at least:
+
+```json
+{
+  "C0001.MP4": {
+    "duration": 1273.6,
+    "reference_at_video_start": 667.9,
+    "reference_seconds_per_video_second": 1.0001,
+    "reference": "/absolute/path/to/ZOOM0016.MP3"
+  }
+}
+```
+
+The reference path can instead be passed explicitly to both consumers.
+
+## 2. Render synchronized WAV files without Blender
+
+```bash
+python3 scripts/render_synced_audio.py \
+  --analysis alignment.json \
+  --output-dir synchronized_audio
+```
+
+The reference path is inferred from the generated alignment. Override it with `--reference PATH` when moving files or using a hand-written alignment.
+
+Defaults are 24-bit PCM WAV, 44.1 kHz, stereo. Examples of available controls:
+
+```bash
+python3 scripts/render_synced_audio.py \
+  --analysis results/drift.json \
+  --reference /media/recorder.wav \
+  --output-dir exports/audio \
+  --sample-rate 48000 \
+  --channels 1 \
+  --bits 24 \
+  --tail-seconds 5 \
+  --artist "Zoom recorder" \
+  --overwrite
+```
+
+By default FFmpeg refuses to overwrite an existing output. `--overwrite` enables replacement. A detailed render plan is written as `audio-render-plan.json` beside the analysis unless `--plan-output` is supplied. Use `--ffmpeg PATH` if FFmpeg is not on `PATH`.
+
+## 3. Apply synchronization in Blender
+
+Load the input project with Blender and pass script options after `--`:
+
+```bash
+blender --background Untitled.blend \
+  --python scripts/apply_blender_sync.py -- \
+  --analysis alignment.json \
+  --media-dir . \
+  --scene Edit \
+  --fps 50 \
+  --add-missing-videos \
+  --fit-scene-to-videos \
+  --require-contiguous \
+  --output-blend Untitled.synced.blend
+```
+
+For each analyzed video, the script:
+
+- finds the movie strip by source basename;
+- creates or reuses a reference-audio strip;
+- applies the measured offset and per-clip retiming with pitch correction;
+- makes audio strip boundaries match the corresponding movie boundaries;
+- retains and mutes the corresponding camera audio;
+- writes an `AUDIO_SYNC_INFO` text block and a JSON report to Blender's output.
+
+The scene defaults to Blender's active scene, and its frame rate is preserved unless `--fps` or `--fps-base` is supplied. Movie strips must already exist unless `--add-missing-videos` is used; newly added movies are appended after the last existing movie and include muted camera soundtracks.
+
+Channel defaults are reference audio on 1, added camera audio on 2, and added video on 3. Override them with `--audio-channel`, `--camera-channel`, and `--video-channel`.
+
+NOTE. You can do this manually by adding one reference audio per video. For each audio strip, in the Properties window, check Sound --> Preserver pitch, and set the start date in the Time tab to make the Playhead offset match the start date of alignement.txt. Then define the speed with the menu Strip --> Retiming --> Set speed.
+
+### Saving and backups
+
+- With no `--output-blend`, the script saves beside the input as `INPUT_NAME.synced.blend`.
+- To overwrite the loaded project explicitly, set `--output-blend` to that same file. The input is copied to `INPUT_NAME.before-audio-sync.blend` first; an existing backup is not overwritten.
+- `--backup PATH` chooses a particular backup of the loaded project.
+- `--no-save` modifies the open Blender session without saving, which is useful interactively or for inspection.
+- New/updated media paths are stored relative to the output `.blend` by default. Use `--absolute-paths` to store absolute paths.
+- `--report-output PATH` additionally writes the Blender synchronization report to a JSON file.
+- `--fit-scene-to-videos` and `--require-contiguous` are opt-in; general projects need not have contiguous movies or a scene range determined by them.
+
+When `.blend` filenames or media directories contain spaces, quote the paths in the shell. In particular, run the examples from the project root so `--media-dir .` resolves to the directory containing the video files.

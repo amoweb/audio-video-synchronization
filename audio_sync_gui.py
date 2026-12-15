@@ -1,0 +1,663 @@
+#!/usr/bin/env python3
+"""Tkinter front end for the audio synchronization command-line scripts."""
+
+import math
+import os
+import queue
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+MEASURE_SCRIPT = SCRIPT_DIR / "measure_audio_drift.py"
+RENDER_SCRIPT = SCRIPT_DIR / "render_synced_audio.py"
+BLENDER_SCRIPT = SCRIPT_DIR / "apply_blender_sync.py"
+
+
+class AudioSyncGUI:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Audio Synchronization")
+        self.root.geometry("1050x800")
+        self.root.minsize(850, 650)
+
+        self.videos = []
+        self.selected_video = None
+        self.loading_coarse = False
+        self.process = None
+        self.events = queue.Queue()
+        self.run_buttons = []
+
+        base = Path.cwd()
+        self.reference_var = tk.StringVar()
+        self.alignment_var = tk.StringVar(value=str(base / "alignment.json"))
+        self.wav_output_var = tk.StringVar(value=str(base / "synchronized_audio"))
+        self.sample_rate_var = tk.StringVar(value="8000")
+        self.query_length_var = tk.StringVar(value="20")
+        self.search_pad_var = tk.StringVar(value="1.5")
+        self.render_rate_var = tk.StringVar(value="44100")
+        self.render_channels_var = tk.StringVar(value="2")
+        self.render_bits_var = tk.StringVar(value="24")
+        self.overwrite_var = tk.BooleanVar(value=False)
+        self.blender_var = tk.StringVar(value=shutil.which("blender") or "blender")
+        self.blend_input_var = tk.StringVar()
+        self.blend_output_var = tk.StringVar()
+        self.media_dir_var = tk.StringVar(value=str(base))
+        self.scene_var = tk.StringVar()
+        self.fps_var = tk.StringVar()
+        self.add_missing_var = tk.BooleanVar(value=True)
+        self.fit_scene_var = tk.BooleanVar(value=False)
+        self.contiguous_var = tk.BooleanVar(value=False)
+        self.coarse_var = tk.StringVar()
+        self.status_var = tk.StringVar(value="Add a reference recording and video clips to begin.")
+
+        self.coarse_var.trace_add("write", self._coarse_changed)
+        self._build_menu()
+        self._build_ui()
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self.root.after(100, self._poll_events)
+
+    def _build_menu(self):
+        menu = tk.Menu(self.root)
+        help_menu = tk.Menu(menu, tearoff=False)
+        help_menu.add_command(label="Quick help", command=self._quick_help)
+        help_menu.add_separator()
+        help_menu.add_command(label="Exit", command=self._close)
+        menu.add_cascade(label="Help", menu=help_menu)
+        self.root.config(menu=menu)
+
+    def _build_ui(self):
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(0, weight=3)
+        self.root.rowconfigure(1, weight=1)
+
+        notebook = ttk.Notebook(self.root)
+        notebook.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 5))
+        self.videos_tab = self._notebook_tab(notebook, "1. Media")
+        self.measure_tab = self._notebook_tab(notebook, "2. Measure drift")
+        self.render_tab = self._notebook_tab(notebook, "3. Render WAV")
+        self.blender_tab = self._notebook_tab(notebook, "4. Apply in Blender")
+        self._build_videos_tab()
+        self._build_measure_tab()
+        self._build_render_tab()
+        self._build_blender_tab()
+
+        activity = ttk.LabelFrame(self.root, text="Activity", padding=8)
+        activity.grid(row=1, column=0, sticky="nsew", padx=10, pady=(5, 3))
+        activity.columnconfigure(0, weight=1)
+        activity.rowconfigure(0, weight=1)
+        self.log = tk.Text(activity, height=11, wrap="word", state="disabled")
+        self.log.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(activity, orient="vertical", command=self.log.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.log.configure(yscrollcommand=scrollbar.set)
+
+        controls = ttk.Frame(self.root, padding=(10, 3, 10, 10))
+        controls.grid(row=2, column=0, sticky="ew")
+        controls.columnconfigure(0, weight=1)
+        self.progress = ttk.Progressbar(controls, mode="indeterminate", length=180)
+        self.progress.grid(row=0, column=1, padx=(8, 8))
+        self.cancel_button = ttk.Button(controls, text="Stop task", command=self._cancel,
+                                        state="disabled")
+        self.cancel_button.grid(row=0, column=2)
+        ttk.Label(controls, textvariable=self.status_var).grid(row=1, column=0,
+            columnspan=3, sticky="ew", pady=(6, 0))
+
+    def _notebook_tab(self, notebook, title):
+        frame = ttk.Frame(notebook, padding=12)
+        notebook.add(frame, text=title)
+        frame.columnconfigure(1, weight=1)
+        return frame
+
+    def _path_row(self, parent, row, label, variable, browse_command, button="Browse..."):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=5)
+        ttk.Entry(parent, textvariable=variable).grid(row=row, column=1, sticky="ew", pady=5)
+        ttk.Button(parent, text=button, command=browse_command).grid(
+            row=row, column=2, padx=(8, 0), pady=5
+        )
+
+    def _build_videos_tab(self):
+        tab = self.videos_tab
+        tab.rowconfigure(2, weight=1)
+        self._path_row(tab, 0, "Reference audio:", self.reference_var, self._browse_reference)
+        ttk.Label(
+            tab,
+            text="Add videos in reference-recording order. An empty first start means 0 seconds; "
+                 "leave later values empty to infer them when clips are contiguous.",
+            wraplength=850,
+        ).grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 10))
+
+        list_frame = ttk.Frame(tab)
+        list_frame.grid(row=2, column=0, columnspan=3, sticky="nsew")
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        self.video_tree = ttk.Treeview(
+            list_frame, columns=("order", "coarse", "path"), show="headings", height=12,
+            selectmode="browse",
+        )
+        self.video_tree.heading("order", text="#")
+        self.video_tree.heading("coarse", text="Reference start (seconds)")
+        self.video_tree.heading("path", text="Video file")
+        self.video_tree.column("order", width=45, stretch=False, anchor="center")
+        self.video_tree.column("coarse", width=210, stretch=False)
+        self.video_tree.column("path", width=650)
+        self.video_tree.grid(row=0, column=0, rowspan=6, sticky="nsew")
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.video_tree.yview)
+        scroll.grid(row=0, column=1, rowspan=6, sticky="ns")
+        self.video_tree.configure(yscrollcommand=scroll.set)
+        self.video_tree.bind("<<TreeviewSelect>>", self._video_selected)
+        for row, (label, command) in enumerate((
+            ("Add videos...", self._add_videos),
+            ("Remove", self._remove_video),
+            ("Move up", lambda: self._move_video(-1)),
+            ("Move down", lambda: self._move_video(1)),
+            ("Clear list", self._clear_videos),
+        )):
+            ttk.Button(list_frame, text=label, command=command, width=15).grid(
+                row=row, column=2, sticky="ew", padx=(8, 0), pady=2
+            )
+
+        coarse_frame = ttk.LabelFrame(tab, text="Selected clip start override", padding=8)
+        coarse_frame.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(10, 5))
+        coarse_frame.columnconfigure(1, weight=1)
+        ttk.Label(coarse_frame, text="Seconds (first empty = 0):").grid(row=0, column=0, padx=(0, 8))
+        ttk.Entry(coarse_frame, textvariable=self.coarse_var, width=18).grid(
+            row=0, column=1, sticky="w"
+        )
+        ttk.Label(
+            coarse_frame,
+            text="For later clips, empty means infer from the previous clip. Set a value after a gap or overlap.",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+    def _build_measure_tab(self):
+        tab = self.measure_tab
+        ttk.Label(
+            tab, text="Measure precise offsets and clock drift. This also creates a plain-text report.",
+            wraplength=800,
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 12))
+        self._path_row(tab, 1, "Alignment JSON:", self.alignment_var,
+                       self._browse_alignment_output, "Save as...")
+        ttk.Label(tab, text="The .txt report is written beside it with the same base name.").grid(
+            row=2, column=1, columnspan=2, sticky="w"
+        )
+        advanced = ttk.LabelFrame(tab, text="Analysis settings", padding=10)
+        advanced.grid(row=3, column=0, columnspan=3, sticky="ew", pady=15)
+        for column, (label, variable) in enumerate((
+            ("Sample rate (Hz)", self.sample_rate_var),
+            ("Query length (s)", self.query_length_var),
+            ("Search margin (s)", self.search_pad_var),
+        )):
+            ttk.Label(advanced, text=label).grid(row=0, column=column * 2,
+                sticky="w", padx=(0, 6))
+            ttk.Entry(advanced, textvariable=variable, width=12).grid(
+                row=0, column=column * 2 + 1, sticky="w", padx=(0, 20)
+            )
+        self._run_button(tab, 4, "Measure audio drift", self._measure)
+
+    def _build_render_tab(self):
+        tab = self.render_tab
+        ttk.Label(
+            tab, text="Render synchronized WAV files without Blender. Uses the Media tab's reference "
+                     "when supplied, otherwise the path stored in the alignment.",
+            wraplength=800,
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 12))
+        self._path_row(tab, 1, "Alignment JSON:", self.alignment_var,
+                       self._browse_alignment_input)
+        self._path_row(tab, 2, "WAV output directory:", self.wav_output_var,
+                       self._browse_wav_output)
+        settings = ttk.LabelFrame(tab, text="WAV settings", padding=10)
+        settings.grid(row=3, column=0, columnspan=3, sticky="ew", pady=15)
+        ttk.Label(settings, text="Sample rate (Hz)").grid(row=0, column=0, sticky="w")
+        ttk.Entry(settings, textvariable=self.render_rate_var, width=10).grid(
+            row=0, column=1, sticky="w", padx=(5, 20)
+        )
+        ttk.Label(settings, text="Channels").grid(row=0, column=2, sticky="w")
+        ttk.Spinbox(settings, textvariable=self.render_channels_var, from_=1, to=32,
+                    width=6).grid(row=0, column=3, sticky="w", padx=(5, 20))
+        ttk.Label(settings, text="Bit depth").grid(row=0, column=4, sticky="w")
+        ttk.Combobox(settings, textvariable=self.render_bits_var, values=("16", "24", "32"),
+                     state="readonly", width=6).grid(row=0, column=5, sticky="w", padx=5)
+        ttk.Checkbutton(tab, text="Overwrite existing WAV files", variable=self.overwrite_var).grid(
+            row=4, column=0, columnspan=3, sticky="w"
+        )
+        self._run_button(tab, 5, "Render synchronized WAV files", self._render)
+
+    def _build_blender_tab(self):
+        tab = self.blender_tab
+        ttk.Label(
+            tab, text="Apply an existing alignment to a Blender project. The output defaults to a "
+                     "separate .synced.blend file, leaving the input untouched.",
+            wraplength=800,
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 12))
+        self._path_row(tab, 1, "Blender executable:", self.blender_var,
+                       self._browse_blender)
+        self._path_row(tab, 2, "Input .blend:", self.blend_input_var,
+                       self._browse_blend_input)
+        self._path_row(tab, 3, "Output .blend (optional):", self.blend_output_var,
+                       self._browse_blend_output, "Save as...")
+        self._path_row(tab, 4, "Alignment JSON:", self.alignment_var,
+                       self._browse_alignment_input)
+        self._path_row(tab, 5, "Video directory:", self.media_dir_var,
+                       self._browse_media_dir)
+        options = ttk.LabelFrame(tab, text="Optional scene settings", padding=10)
+        options.grid(row=6, column=0, columnspan=3, sticky="ew", pady=12)
+        ttk.Label(options, text="Scene (empty = active)").grid(row=0, column=0, sticky="w")
+        ttk.Entry(options, textvariable=self.scene_var, width=22).grid(
+            row=0, column=1, sticky="w", padx=(5, 25)
+        )
+        ttk.Label(options, text="FPS (empty = keep)").grid(row=0, column=2, sticky="w")
+        ttk.Entry(options, textvariable=self.fps_var, width=8).grid(
+            row=0, column=3, sticky="w", padx=5
+        )
+        for row, (text, variable) in enumerate((
+            ("Create and append missing movie strips", self.add_missing_var),
+            ("Fit scene frame range to the videos", self.fit_scene_var),
+            ("Require filename-sorted movies to be contiguous", self.contiguous_var),
+        ), start=1):
+            ttk.Checkbutton(options, text=text, variable=variable).grid(
+                row=row, column=0, columnspan=4, sticky="w", pady=(5, 0)
+            )
+        self._run_button(tab, 7, "Apply synchronization in Blender", self._apply_blender)
+
+    def _run_button(self, parent, row, text, command):
+        button = ttk.Button(parent, text=text, command=command)
+        button.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(15, 5))
+        self.run_buttons.append(button)
+
+    def _set_media_defaults(self, directory):
+        self.alignment_var.set(str(directory / "alignment.json"))
+        self.wav_output_var.set(str(directory / "synchronized_audio"))
+        self.media_dir_var.set(str(directory))
+
+    def _browse_reference(self):
+        filename = filedialog.askopenfilename(
+            title="Choose reference audio",
+            filetypes=(("Audio/video files", "*.mp3 *.wav *.flac *.m4a *.aac *.mp4 *.mov *.MP3 *.WAV *.MP4"), ("All files", "*")),
+        )
+        if filename:
+            self.reference_var.set(filename)
+            self._set_media_defaults(Path(filename).resolve().parent)
+
+    def _browse_alignment_output(self):
+        filename = filedialog.asksaveasfilename(
+            title="Save alignment JSON", defaultextension=".json",
+            initialfile=Path(self.alignment_var.get()).name,
+            filetypes=(("JSON", "*.json"), ("All files", "*")),
+        )
+        if filename:
+            self.alignment_var.set(filename)
+
+    def _browse_alignment_input(self):
+        filename = filedialog.askopenfilename(
+            title="Choose alignment JSON", filetypes=(("JSON", "*.json"), ("All files", "*")),
+        )
+        if filename:
+            self.alignment_var.set(filename)
+
+    def _browse_wav_output(self):
+        directory = filedialog.askdirectory(title="Choose WAV output directory")
+        if directory:
+            self.wav_output_var.set(directory)
+
+    def _browse_blender(self):
+        filename = filedialog.askopenfilename(title="Choose Blender executable")
+        if filename:
+            self.blender_var.set(filename)
+
+    def _browse_blend_input(self):
+        filename = filedialog.askopenfilename(
+            title="Choose Blender project", filetypes=(("Blender projects", "*.blend"), ("All files", "*")),
+        )
+        if filename:
+            self.blend_input_var.set(filename)
+            if not self.blend_output_var.get().strip():
+                path = Path(filename)
+                self.blend_output_var.set(str(path.with_name(path.stem + ".synced.blend")))
+
+    def _browse_blend_output(self):
+        filename = filedialog.asksaveasfilename(
+            title="Save synchronized Blender project", defaultextension=".blend",
+            filetypes=(("Blender projects", "*.blend"), ("All files", "*")),
+        )
+        if filename:
+            self.blend_output_var.set(filename)
+
+    def _browse_media_dir(self):
+        directory = filedialog.askdirectory(title="Choose directory containing video files")
+        if directory:
+            self.media_dir_var.set(directory)
+
+    def _add_videos(self):
+        filenames = filedialog.askopenfilenames(
+            title="Add video clips",
+            filetypes=(("Video files", "*.mp4 *.mov *.mkv *.avi *.mxf *.MP4 *.MOV"), ("All files", "*")),
+        )
+        if not filenames:
+            return
+        if not self.videos:
+            self._set_media_defaults(Path(filenames[0]).resolve().parent)
+        names = {item["path"].name for item in self.videos}
+        paths = {item["path"] for item in self.videos}
+        for filename in filenames:
+            path = Path(filename).resolve()
+            if path in paths:
+                continue
+            if path.name in names:
+                messagebox.showerror("Duplicate filename", "Video basenames must be unique.")
+                continue
+            self.videos.append({"path": path, "coarse": ""})
+            names.add(path.name)
+            paths.add(path)
+        self._reload_videos(len(self.videos) - 1 if self.videos else None)
+
+    def _reload_videos(self, selected=None):
+        self.video_tree.delete(*self.video_tree.get_children())
+        for index, item in enumerate(self.videos):
+            start = item["coarse"] or ("0" if index == 0 else "from previous clip")
+            self.video_tree.insert("", "end", iid=str(index),
+                                   values=(index + 1, start, str(item["path"])))
+        self.selected_video = selected
+        self.loading_coarse = True
+        self.coarse_var.set(self.videos[selected]["coarse"] if selected is not None else "")
+        self.loading_coarse = False
+        if selected is not None:
+            self.video_tree.selection_set(str(selected))
+            self.video_tree.focus(str(selected))
+            self.video_tree.see(str(selected))
+
+    def _video_selected(self, _event=None):
+        selection = self.video_tree.selection()
+        if not selection:
+            self.selected_video = None
+            return
+        index = int(selection[0])
+        if index == self.selected_video:
+            return
+        self.selected_video = index
+        self.loading_coarse = True
+        self.coarse_var.set(self.videos[index]["coarse"])
+        self.loading_coarse = False
+
+    def _coarse_changed(self, *_args):
+        if self.loading_coarse or self.selected_video is None:
+            return
+        if self.selected_video >= len(self.videos):
+            return
+        self.videos[self.selected_video]["coarse"] = self.coarse_var.get().strip()
+        display = self.coarse_var.get().strip() or (
+            "0" if self.selected_video == 0 else "from previous clip"
+        )
+        iid = str(self.selected_video)
+        if self.video_tree.exists(iid):
+            self.video_tree.set(iid, "coarse", display)
+
+    def _remove_video(self):
+        if self.selected_video is None:
+            return
+        index = self.selected_video
+        del self.videos[index]
+        new_selection = min(index, len(self.videos) - 1) if self.videos else None
+        self._reload_videos(new_selection)
+
+    def _move_video(self, direction):
+        index = self.selected_video
+        if index is None:
+            return
+        target = index + direction
+        if not 0 <= target < len(self.videos):
+            return
+        self.videos[index], self.videos[target] = self.videos[target], self.videos[index]
+        self._reload_videos(target)
+
+    def _clear_videos(self):
+        if self.videos and messagebox.askyesno("Clear videos", "Remove all videos from the list?"):
+            self.videos.clear()
+            self._reload_videos()
+
+    @staticmethod
+    def _existing_file(value, label):
+        path = Path(value.strip()).expanduser().resolve()
+        if not value.strip() or not path.is_file():
+            raise ValueError(f"Choose an existing {label}.")
+        return path
+
+    @staticmethod
+    def _number(value, label, minimum=0, strict=False):
+        try:
+            number = float(value)
+        except ValueError as exc:
+            raise ValueError(f"{label} must be a number.") from exc
+        if not math.isfinite(number) or number < minimum or (strict and number == minimum):
+            comparison = "greater than" if strict else "at least"
+            raise ValueError(f"{label} must be {comparison} {minimum}.")
+        return number
+
+    @classmethod
+    def _integer(cls, value, label):
+        number = cls._number(value, label, 0, strict=True)
+        if not number.is_integer():
+            raise ValueError(f"{label} must be a whole number.")
+        return int(number)
+
+    def _measure(self):
+        try:
+            reference = self._existing_file(self.reference_var.get(), "reference audio file")
+            if not self.alignment_var.get().strip():
+                raise ValueError("Choose an alignment JSON output path.")
+            alignment = Path(self.alignment_var.get().strip()).expanduser().resolve()
+            if not self.videos:
+                raise ValueError("Add at least one video clip.")
+            sample_rate = self._integer(self.sample_rate_var.get(), "Analysis sample rate")
+            self._number(self.query_length_var.get(), "Query length", 0, strict=True)
+            self._number(self.search_pad_var.get(), "Search margin")
+            command = [
+                sys.executable, str(MEASURE_SCRIPT),
+                "--reference", str(reference),
+                "--output", str(alignment),
+                "--sample-rate", str(sample_rate),
+                "--query-length", self.query_length_var.get().strip(),
+                "--search-pad", self.search_pad_var.get().strip(),
+            ]
+            for index, item in enumerate(self.videos):
+                if not item["path"].is_file():
+                    raise ValueError(f"Video file not found: {item['path']}")
+                value = str(item["path"])
+                if item["coarse"]:
+                    coarse = self._number(item["coarse"], f"Reference start for clip {index + 1}")
+                    value += f"={coarse:.15g}"
+                elif index == 0:
+                    value += "=0"
+                command += ["--video", value]
+        except ValueError as exc:
+            messagebox.showerror("Cannot measure drift", str(exc))
+            return
+        self._start_task(command)
+
+    def _render(self):
+        try:
+            alignment = self._existing_file(self.alignment_var.get(), "alignment JSON file")
+            render_rate = self._integer(self.render_rate_var.get(), "WAV sample rate")
+            channels = self._integer(self.render_channels_var.get(), "Channel count")
+            output = Path(self.wav_output_var.get().strip()).expanduser().resolve()
+            if not self.wav_output_var.get().strip():
+                raise ValueError("Choose a WAV output directory.")
+            command = [
+                sys.executable, str(RENDER_SCRIPT), "--analysis", str(alignment),
+                "--output-dir", str(output),
+                "--sample-rate", str(render_rate),
+                "--channels", str(channels),
+                "--bits", self.render_bits_var.get(),
+            ]
+            if self.reference_var.get().strip():
+                reference = self._existing_file(self.reference_var.get(), "reference audio file")
+                command += ["--reference", str(reference)]
+            if self.overwrite_var.get():
+                command.append("--overwrite")
+        except ValueError as exc:
+            messagebox.showerror("Cannot render WAV files", str(exc))
+            return
+        self._start_task(command)
+
+    def _apply_blender(self):
+        try:
+            executable = shutil.which(self.blender_var.get().strip())
+            if not executable:
+                candidate = Path(self.blender_var.get().strip()).expanduser()
+                if candidate.is_file():
+                    executable = str(candidate.resolve())
+            if not executable:
+                raise ValueError("Choose a working Blender executable.")
+            project = self._existing_file(self.blend_input_var.get(), "input .blend file")
+            alignment = self._existing_file(self.alignment_var.get(), "alignment JSON file")
+            media_dir = Path(self.media_dir_var.get().strip()).expanduser().resolve()
+            if not media_dir.is_dir():
+                raise ValueError("Choose an existing video directory.")
+            fps = None
+            if self.fps_var.get().strip():
+                fps = self._integer(self.fps_var.get(), "FPS")
+            command = [
+                executable, "--background", str(project), "--python-exit-code", "1",
+                "--python", str(BLENDER_SCRIPT), "--",
+                "--analysis", str(alignment), "--media-dir", str(media_dir),
+            ]
+            if self.reference_var.get().strip():
+                reference = self._existing_file(self.reference_var.get(), "reference audio file")
+                command += ["--reference", str(reference)]
+            if self.blend_output_var.get().strip():
+                output = Path(self.blend_output_var.get().strip()).expanduser().resolve()
+                command += ["--output-blend", str(output)]
+            if self.scene_var.get().strip():
+                command += ["--scene", self.scene_var.get().strip()]
+            if fps is not None:
+                command += ["--fps", str(fps)]
+            if self.add_missing_var.get():
+                command.append("--add-missing-videos")
+            if self.fit_scene_var.get():
+                command.append("--fit-scene-to-videos")
+            if self.contiguous_var.get():
+                command.append("--require-contiguous")
+        except ValueError as exc:
+            messagebox.showerror("Cannot apply Blender synchronization", str(exc))
+            return
+        self._start_task(command)
+
+    def _start_task(self, command):
+        if self.process is not None:
+            messagebox.showinfo("Task running", "Wait for the current task to finish or stop it first.")
+            return
+        self._append_log("\n$ " + shlex.join(command))
+        self.status_var.set("Task running...")
+        try:
+            options = {}
+            if os.name == "posix":
+                options["start_new_session"] = True
+            elif os.name == "nt":
+                options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            self.process = subprocess.Popen(
+                command, cwd=str(SCRIPT_DIR), stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                errors="replace", bufsize=1, **options,
+            )
+        except OSError as exc:
+            self.process = None
+            self.status_var.set("Could not start task.")
+            messagebox.showerror("Could not start task", str(exc))
+            return
+        self._set_running(True)
+        worker = threading.Thread(target=self._read_process_output, args=(self.process,), daemon=True)
+        worker.start()
+
+    def _read_process_output(self, process):
+        assert process.stdout is not None
+        for line in process.stdout:
+            self.events.put(("log", line.rstrip()))
+        return_code = process.wait()
+        self.events.put(("done", return_code))
+
+    def _poll_events(self):
+        try:
+            while True:
+                event, value = self.events.get_nowait()
+                if event == "log":
+                    self._append_log(value)
+                else:
+                    self.process = None
+                    self._set_running(False)
+                    if value == 0:
+                        self.status_var.set("Task completed successfully.")
+                        self._append_log("Task completed successfully.")
+                    else:
+                        self.status_var.set(f"Task failed or was stopped (exit code {value}).")
+                        self._append_log(f"Task finished with exit code {value}.")
+        except queue.Empty:
+            pass
+        self.root.after(100, self._poll_events)
+
+    def _set_running(self, running):
+        for button in self.run_buttons:
+            button.configure(state="disabled" if running else "normal")
+        self.cancel_button.configure(state="normal" if running else "disabled")
+        if running:
+            self.progress.start(12)
+        else:
+            self.progress.stop()
+
+    def _append_log(self, text):
+        self.log.configure(state="normal")
+        self.log.insert("end", text + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _cancel(self):
+        process = self.process
+        if process is None or process.poll() is not None:
+            return
+        self.status_var.set("Stopping task...")
+        try:
+            if os.name == "posix":
+                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+            elif os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                process.terminate()
+        except OSError as exc:
+            self._append_log(f"Could not stop task: {exc}")
+
+    def _quick_help(self):
+        messagebox.showinfo(
+            "Quick help",
+            "1. In Media, choose the reference audio and add videos in recording order.\n\n"
+            "2. Optionally enter the first video's approximate reference start in seconds. "
+            "Empty means 0. Leave contiguous later clips empty; set a value after a gap.\n\n"
+            "3. Use Measure drift to create alignment.json and alignment.txt.\n\n"
+            "4. Optionally use Render WAV, or open Apply in Blender and select your project.\n\n"
+            "The existing Python scripts run as subprocesses; their output appears in Activity.",
+        )
+
+    def _close(self):
+        if self.process is not None and self.process.poll() is None:
+            if not messagebox.askyesno("Task running", "Stop the current task and exit?"):
+                return
+            self._cancel()
+        self.root.destroy()
+
+
+def main():
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        raise SystemExit(f"Cannot start the graphical interface: {exc}") from exc
+    AudioSyncGUI(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
