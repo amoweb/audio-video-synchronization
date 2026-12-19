@@ -52,7 +52,7 @@ The GUI runs the existing scripts as subprocesses and does not replace or duplic
 2. **Measure drift**: choose the alignment JSON destination and analysis settings. The matching plain-text report is generated automatically.
 3. **Render WAV**: choose an existing alignment, WAV destination, sample rate, channel count, and bit depth.
 4. **Apply in Blender**: choose the Blender executable, input/output projects, alignment, video directory, and optional scene settings.
-5. **Export video**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting.
+5. **Export video**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output and are enabled only when H.264 reencoding is checked. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting.
 
 By default, the GUI writes `alignment.json`, `alignment.txt`, `audio-render-plan.json`, and `synchronized_video.mp4` directly in the selected media directory (normally the video directory). Synchronized WAV files go into its `synchronized_audio` subdirectory.
 
@@ -287,18 +287,16 @@ To export only part of the concatenated result, provide its start and/or end in 
 python3 scripts/export_synchronized_video.py \
   --analysis alignment.json \
   --output excerpt.mp4 \
+  --reencode-video \
   --start-seconds 120 \
   --end-seconds 300
 ```
 
 Positions refer to the concatenated video, not to an individual source clip. The start defaults
-to zero and the end defaults to the end of the last clip. With H.264 reencoding, the requested
-end is exclusive and cuts are precise. Without reencoding, `--ffprobe` uses `-read_intervals`
-to inspect only short intervals around the requested bounds, expanding them only when no
-keyframe is found. Identical interval reads are reused. Both bounds are adjusted to nearby
-keyframes and printed so the approximation is explicit; unrelated parts of the videos are not
-scanned. Audio uses those same adjusted bounds to remain synchronized. Progress uses the
-selected range duration rather than the full concatenated duration.
+to zero and the end defaults to the end of the last clip. Range options require H.264 reencoding,
+which makes the requested end exclusive and cuts precise; the GUI disables both fields while
+reencoding is unchecked, and the CLI rejects them without `--reencode-video`. Progress uses the
+requested range duration rather than the full concatenated duration.
 
 By default, video streams are copied without reencoding or quality loss. This requires streams
 compatible with FFmpeg's concat demuxer, as is normally the case for clips from one camera.

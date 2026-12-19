@@ -125,9 +125,6 @@ def build_parser():
                              "(default: end of the videos)")
     parser.add_argument("--ffmpeg", default="ffmpeg",
                         help="ffmpeg executable (default: %(default)s)")
-    parser.add_argument("--ffprobe", default="ffprobe",
-                        help="ffprobe executable used for stream-copy range cuts "
-                             "(default: %(default)s)")
     parser.add_argument("--tail-seconds", type=nonnegative_float, default=5.0,
                         help="extra source audio decoded for rubberband (default: %(default)s)")
     parser.add_argument("--sample-rate", type=int, default=48000,
@@ -152,16 +149,10 @@ def build_parser():
 
 
 def build_ffmpeg_command(args, reference, segments, concat_list, output, range_bounds=None):
-    copy_range = range_bounds is not None and not args.reencode_video
     command = [
         args.ffmpeg, "-v", "error", "-y" if args.overwrite else "-n",
-        "-f", "concat", "-safe", "0",
+        "-f", "concat", "-safe", "0", "-i", str(concat_list),
     ]
-    if copy_range and range_bounds[0] > 0:
-        # Seek before the concat input: FFmpeg resets the copied video timestamps
-        # at the chosen keyframe. The matching atrim below starts audio at zero too.
-        command += ["-ss", f"{range_bounds[0]:.9f}"]
-    command += ["-i", str(concat_list)]
     filters = []
     audio_labels = []
     for index, segment in enumerate(segments):
@@ -217,151 +208,8 @@ def build_ffmpeg_command(args, reference, segments, concat_list, output, range_b
         "-ar", str(args.sample_rate), "-ac", str(args.channels),
         "-movflags", "+faststart",
     ]
-    if copy_range:
-        range_start, range_end = range_bounds
-        command += [
-            "-t", f"{range_end - range_start:.9f}",
-            "-avoid_negative_ts", "make_zero",
-        ]
     command += ["-progress", "pipe:1", "-nostats", str(output)]
     return command
-
-
-def keyframe_positions(source, ffprobe, read_interval=None, concat=True):
-    """Return keyframe timestamps from a concat list or an individual video."""
-    command = [ffprobe, "-v", "error"]
-    if read_interval is not None:
-        interval_start, interval_end = read_interval
-        if interval_end <= interval_start:
-            return []
-        # START%END selects an absolute timestamp interval. Only #N counts frames.
-        command += ["-read_intervals", f"{interval_start:.9f}%{interval_end:.9f}"]
-    command += [
-        "-skip_frame", "nokey",
-        "-select_streams", "v:0", "-show_frames",
-        "-show_entries", "frame=best_effort_timestamp_time", "-of", "json",
-    ]
-    if concat:
-        command += ["-f", "concat", "-safe", "0"]
-    command += ["-i", str(source)]
-    try:
-        completed = subprocess.run(
-            command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace",
-        )
-    except subprocess.CalledProcessError as exc:
-        detail = f"\n{exc.stderr.strip()}" if exc.stderr and exc.stderr.strip() else ""
-        raise RuntimeError(f"Could not inspect video keyframes in {source}.{detail}") from exc
-    frames = json.loads(completed.stdout).get("frames", [])
-    positions = set()
-    for frame in frames:
-        try:
-            position = float(frame["best_effort_timestamp_time"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if math.isfinite(position) and position >= 0:
-            positions.add(position)
-    if not positions:
-        raise RuntimeError("No usable video keyframe was found for the stream-copy range cut")
-    return sorted(positions)
-
-
-def snap_range_to_keyframes(start, end, total_seconds, positions):
-    """Move requested bounds to nearby keyframes while preserving a nonempty range."""
-    candidates = [position for position in positions if position < total_seconds]
-    if not candidates:
-        raise RuntimeError("No keyframe is available before the end of the videos")
-    actual_start = min(candidates, key=lambda position: (abs(position - start), position))
-    if end is None:
-        return actual_start, total_seconds
-
-    # EOF is also a valid end boundary. If start and end snap to the same point,
-    # prefer the following keyframe so the output still contains some video.
-    end_candidates = [position for position in candidates + [total_seconds]
-                      if position > actual_start]
-    if not end_candidates:
-        raise RuntimeError("The snapped range has no usable end keyframe")
-    actual_end = min(end_candidates, key=lambda position: (abs(position - end), position))
-    if actual_end <= actual_start:
-        raise RuntimeError("The requested range is too short to contain distinct keyframes")
-    return actual_start, actual_end
-
-
-class BoundedKeyframeFinder:
-    """Find nearby keyframes without demuxing unrelated parts of the videos."""
-
-    def __init__(self, segments, ffprobe, total_seconds, initial_window=10.0):
-        self.segments = segments
-        self.ffprobe = ffprobe
-        self.total_seconds = total_seconds
-        self.initial_window = min(initial_window, total_seconds)
-        self._interval_cache = {}
-
-    def positions_between(self, start, end):
-        start = max(0.0, start)
-        end = min(self.total_seconds, end)
-        key = (round(start, 9), round(end, 9))
-        if key not in self._interval_cache:
-            positions = set()
-            clip_start = 0.0
-            for segment in self.segments:
-                if clip_start > end:
-                    break
-                clip_end = min(self.total_seconds, clip_start + segment["duration"])
-                if clip_end >= start:
-                    local_start = max(start, clip_start) - clip_start
-                    local_end = min(end, clip_end) - clip_start
-                    if local_end >= local_start:
-                        # ffprobe's end is exclusive. Include a keyframe exactly
-                        # at a clip junction without reading beyond that frame.
-                        probe_end = min(segment["duration"], local_end + 0.001)
-                        local_positions = keyframe_positions(
-                            segment["video"], self.ffprobe,
-                            read_interval=(local_start, probe_end), concat=False,
-                        )
-                        positions.update(
-                            clip_start + position for position in local_positions
-                            if start <= clip_start + position <= end
-                        )
-                clip_start = clip_end
-            self._interval_cache[key] = sorted(positions)
-        return self._interval_cache[key]
-
-    def nearest(self, position, after=None):
-        """Find the closest keyframe, optionally after another selected bound."""
-        radius = self.initial_window
-        while True:
-            interval_start = max(0.0, position - radius)
-            interval_end = min(self.total_seconds, position + radius)
-            candidates = [
-                candidate
-                for candidate in self.positions_between(interval_start, interval_end)
-                if candidate < self.total_seconds and (after is None or candidate > after)
-            ]
-            if candidates:
-                # Every candidate within this interval was examined. Anything
-                # outside it is farther away than the best available candidate.
-                return min(
-                    candidates,
-                    key=lambda candidate: (abs(candidate - position), candidate),
-                )
-            if interval_start == 0.0 and interval_end == self.total_seconds:
-                break
-            radius *= 2
-        requirement = f" after {after:.3f}s" if after is not None else ""
-        raise RuntimeError(
-            f"No usable keyframe found near {position:.3f}s{requirement} "
-            "for the stream-copy range cut"
-        )
-
-    def snap_range(self, start, end):
-        """Resolve two requested bounds using only their neighboring keyframes."""
-        actual_start = 0.0 if start == 0.0 else self.nearest(start)
-        if end is None or end == self.total_seconds:
-            actual_end = self.total_seconds
-        else:
-            actual_end = self.nearest(end, after=actual_start)
-        return actual_start, actual_end
 
 
 def report_progress(total_seconds, processed_seconds, elapsed_seconds, speed_text,
@@ -496,6 +344,8 @@ def main(argv=None):
 
     total_seconds = sum(segment["duration"] for segment in segments)
     range_requested = args.start_seconds > 0 or args.end_seconds is not None
+    if range_requested and not args.reencode_video:
+        parser.error("--start-seconds and --end-seconds require --reencode-video")
     requested_start = args.start_seconds
     requested_end = args.end_seconds if args.end_seconds is not None else total_seconds
     if requested_start >= total_seconds:
@@ -514,8 +364,6 @@ def main(argv=None):
     print(f"Total video duration: {format_duration(total_seconds)}", flush=True)
     if args.reencode_video:
         print("Video encoding: H.264", flush=True)
-    elif range_requested:
-        print("Video stream: copied; range bounds snap to nearby keyframes", flush=True)
     else:
         print("Video stream: copied without reencoding; aligned audio: AAC", flush=True)
     if range_requested:
@@ -527,31 +375,18 @@ def main(argv=None):
 
     range_duration = total_seconds
     with tempfile.TemporaryDirectory(prefix="audio-video-export-") as directory:
+        range_bounds = None
+        if range_requested:
+            range_duration = requested_end - requested_start
+            range_bounds = (requested_start, requested_end)
+            print(f"Exported range duration: {format_duration(range_duration)}", flush=True)
+
         concat_list = Path(directory) / "videos.ffconcat"
         concat_list.write_text(
             "ffconcat version 1.0\n" +
             "".join(concat_file_line(segment["video"]) + "\n" for segment in segments),
             encoding="utf-8",
         )
-        range_bounds = None
-        if range_requested:
-            actual_start, actual_end = requested_start, requested_end
-            if not args.reencode_video:
-                print("Inspecting keyframes near the requested range bounds...", flush=True)
-                keyframe_finder = BoundedKeyframeFinder(
-                    segments, args.ffprobe, total_seconds,
-                )
-                actual_start, actual_end = keyframe_finder.snap_range(
-                    requested_start, args.end_seconds,
-                )
-                print(
-                    f"Keyframe-adjusted range: {format_duration(actual_start)} to "
-                    f"{format_duration(actual_end)}",
-                    flush=True,
-                )
-            range_bounds = (actual_start, actual_end)
-            range_duration = actual_end - actual_start
-            print(f"Exported range duration: {format_duration(range_duration)}", flush=True)
         try:
             command = build_ffmpeg_command(
                 args, reference, segments, concat_list, output, range_bounds=range_bounds,

@@ -71,6 +71,7 @@ class AudioSyncGUI:
         self.status_var = tk.StringVar(value="Add a reference recording and video clips to begin.")
 
         self.coarse_var.trace_add("write", self._coarse_changed)
+        self.export_reencode_var.trace_add("write", self._update_export_range_state)
         self._build_menu()
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._close)
@@ -286,7 +287,7 @@ class AudioSyncGUI:
             tab, text="Concatenate the aligned videos into one MP4 with synchronized reference "
                       "audio. Uses the Media tab's reference when supplied, otherwise the path "
                       "stored in the alignment. Optional start/end positions apply to the "
-                      "concatenated output; stream-copy cuts snap to nearby keyframes.",
+                      "concatenated output and are enabled for H.264 reencoding.",
             wraplength=800,
         ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 12))
         self._path_row(tab, 1, "Alignment JSON:", self.alignment_var,
@@ -313,9 +314,10 @@ class AudioSyncGUI:
             row=1, column=3, sticky="w", padx=5
         )
         ttk.Label(settings, text="Start (s, optional)").grid(row=1, column=4, sticky="w")
-        ttk.Entry(settings, textvariable=self.export_start_var, width=10).grid(
-            row=1, column=5, sticky="w", padx=5
+        self.export_start_entry = ttk.Entry(
+            settings, textvariable=self.export_start_var, width=10,
         )
+        self.export_start_entry.grid(row=1, column=5, sticky="w", padx=5)
         ttk.Label(settings, text="Sample rate (Hz)").grid(row=2, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(settings, textvariable=self.export_rate_var, width=10).grid(
             row=2, column=1, sticky="w", padx=(5, 20), pady=(8, 0)
@@ -341,10 +343,17 @@ class AudioSyncGUI:
         ttk.Label(settings, text="End (s, optional)").grid(
             row=3, column=4, sticky="w", pady=(8, 0)
         )
-        ttk.Entry(settings, textvariable=self.export_end_var, width=10).grid(
-            row=3, column=5, sticky="w", padx=5, pady=(8, 0)
+        self.export_end_entry = ttk.Entry(
+            settings, textvariable=self.export_end_var, width=10,
         )
+        self.export_end_entry.grid(row=3, column=5, sticky="w", padx=5, pady=(8, 0))
+        self._update_export_range_state()
         self._run_button(tab, 5, "Export synchronized video", self._export_video)
+
+    def _update_export_range_state(self, *_args):
+        state = "normal" if self.export_reencode_var.get() else "disabled"
+        self.export_start_entry.configure(state=state)
+        self.export_end_entry.configure(state=state)
 
     def _run_button(self, parent, row, text, command):
         button = ttk.Button(parent, text=text, command=command)
@@ -657,8 +666,10 @@ class AudioSyncGUI:
             progress_interval = self._number(
                 self.export_progress_interval_var.get(), "Progress interval", 0, strict=True
             )
-            start_text = self.export_start_var.get().strip()
-            end_text = self.export_end_var.get().strip()
+            start_text = (self.export_start_var.get().strip()
+                          if self.export_reencode_var.get() else "")
+            end_text = (self.export_end_var.get().strip()
+                        if self.export_reencode_var.get() else "")
             range_start = self._number(start_text, "Export start") if start_text else 0.0
             range_end = self._number(end_text, "Export end", 0, strict=True) if end_text else None
             if range_end is not None and range_end <= range_start:
@@ -799,7 +810,7 @@ class AudioSyncGUI:
             "4. Optionally use Render WAV, or open Apply in Blender and select your project.\n\n"
             "5. Use Export video to concatenate the clips and their synchronized audio into "
             "one MP4. Choose stream copy for speed or H.264 reencoding for compatibility. "
-            "Optional start/end positions select a range; stream-copy cuts snap to keyframes.\n\n"
+            "Optional start/end positions select a range when H.264 reencoding is enabled.\n\n"
             "The existing Python scripts run as subprocesses; their output appears in Activity.",
         )
 
