@@ -25,7 +25,7 @@ EXPORT_SCRIPT = SCRIPT_DIR / "export_synchronized_video.py"
 class AudioSyncGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("Audio Synchronization")
+        self.root.title("Audio Video Synchronization")
         self.root.geometry("1050x800")
         self.root.minsize(850, 650)
 
