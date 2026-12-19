@@ -33,8 +33,21 @@ python3 -m pip install -r requirements.txt
 python3 audio_sync_gui.py
 ```
 
+**Sous Windows :**
+
+1. Installez Python depuis [python.org](https://www.python.org/downloads/windows/), en cochant **Add python.exe to PATH** et en laissant **tcl/tk and IDLE** activé.
+2. Installez une version de [FFmpeg pour Windows](https://ffmpeg.org/download.html#build-windows) contenant `ffmpeg.exe`, `ffprobe.exe` et le filtre `rubberband`, puis ajoutez son dossier `bin` au `PATH`.
+3. Ouvrez un terminal dans le dossier du projet, puis lancez :
+
+```powershell
+py -m pip install -r requirements.txt
+py audio_sync_gui.py
+```
+
+Kimi peut vérifier la présence du filtre avec `ffmpeg -filters | findstr /i rubberband`.
+
 **Blender** est nécessaire uniquement pour modifier un projet Blender.
 
-Install **Python 3.9+**, **FFmpeg and FFprobe** with the `rubberband` filter, and **Tkinter**; on Debian/Ubuntu, use the `apt` command above. Then run the two `python3` commands from the project directory. **Blender** is only required to modify a Blender project.
+Install **Python 3.9+**, **FFmpeg and FFprobe** with the `rubberband` filter, and **Tkinter**; on Debian/Ubuntu, use the `apt` command above. On Windows, install Python from python.org with **Add python.exe to PATH** and Tcl/Tk enabled, then install an FFmpeg build with FFprobe and `rubberband` and add its `bin` folder to `PATH`. Run the two `python3` commands on Linux or the two `py` commands on Windows from the project directory. **Blender** is only required to modify a Blender project.
 
 [Installation, utilisation et documentation des commandes / Installation, usage and command documentation](DOCUMENTATION.md).
