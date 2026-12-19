@@ -18,4 +18,23 @@ Vous pouvez aussi exporter des fichiers WAV synchronisés ou **modifier un proje
 
 ![Étape Export](images/screenshot03.png)
 
-[Installation, utilisation et documentation des commandes](DOCUMENTATION.md).
+## 4. Comment le faire fonctionner / How to run it
+
+Installez **Python 3.9+**, **FFmpeg et FFprobe** avec le filtre `rubberband`, et **Tkinter**. Sous Debian/Ubuntu, installez les outils système avec :
+
+```bash
+sudo apt install ffmpeg python3-tk
+```
+
+Depuis le dossier du projet, installez les dépendances Python puis lancez l’interface :
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 audio_sync_gui.py
+```
+
+**Blender** est nécessaire uniquement pour modifier un projet Blender.
+
+Install **Python 3.9+**, **FFmpeg and FFprobe** with the `rubberband` filter, and **Tkinter**; on Debian/Ubuntu, use the `apt` command above. Then run the two `python3` commands from the project directory. **Blender** is only required to modify a Blender project.
+
+[Installation, utilisation et documentation des commandes / Installation, usage and command documentation](DOCUMENTATION.md).
