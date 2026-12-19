@@ -48,6 +48,6 @@ Kimi peut vérifier la présence du filtre avec `ffmpeg -filters | findstr /i ru
 
 **Blender** est nécessaire uniquement pour modifier un projet Blender.
 
-Install **Python 3.9+**, **FFmpeg and FFprobe** with the `rubberband` filter, and **Tkinter**; on Debian/Ubuntu, use the `apt` command above. On Windows, install Python from python.org with **Add python.exe to PATH** and Tcl/Tk enabled, then install an FFmpeg build with FFprobe and `rubberband` and add its `bin` folder to `PATH`. Run the two `python3` commands on Linux or the two `py` commands on Windows from the project directory. **Blender** is only required to modify a Blender project.
+**ENGLISH.** Install **Python 3.9+**, **FFmpeg and FFprobe** with the `rubberband` filter, and **Tkinter**; on Debian/Ubuntu, use the `apt` command above. On Windows, install Python from python.org with **Add python.exe to PATH** and Tcl/Tk enabled, then install an FFmpeg build with FFprobe and `rubberband` and add its `bin` folder to `PATH`. Run the two `python3` commands on Linux or the two `py` commands on Windows from the project directory. **Blender** is only required to modify a Blender project.
 
 [Installation, utilisation et documentation des commandes / Installation, usage and command documentation](DOCUMENTATION.md).
