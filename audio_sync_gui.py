@@ -65,9 +65,7 @@ class AudioSyncGUI:
         self.export_rate_var = tk.StringVar(value="48000")
         self.export_channels_var = tk.StringVar(value="2")
         self.export_audio_bitrate_var = tk.StringVar(value="192k")
-        self.export_progress_interval_var = tk.StringVar(value="2")
         self.export_ffmpeg_args_var = tk.StringVar()
-        self.export_overwrite_var = tk.BooleanVar(value=False)
         self.export_format_var = tk.StringVar()
         self.coarse_var = tk.StringVar()
         self.status_var = tk.StringVar(value="Add a reference recording and video clips to begin.")
@@ -446,11 +444,13 @@ class AudioSyncGUI:
         ttk.Spinbox(settings, textvariable=self.export_crf_var, from_=0, to=51, width=6).grid(
             row=1, column=3, sticky="w", padx=5
         )
-        ttk.Label(settings, text="Start (s, optional)").grid(row=1, column=4, sticky="w")
+        ttk.Label(settings, text="Start (s, optional)").grid(
+            row=3, column=0, sticky="w", pady=(8, 0)
+        )
         self.export_start_entry = ttk.Entry(
             settings, textvariable=self.export_start_var, width=10,
         )
-        self.export_start_entry.grid(row=1, column=5, sticky="w", padx=5)
+        self.export_start_entry.grid(row=3, column=1, sticky="w", padx=(5, 20), pady=(8, 0))
         ttk.Label(settings, text="Sample rate (Hz)").grid(row=2, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(settings, textvariable=self.export_rate_var, width=10).grid(
             row=2, column=1, sticky="w", padx=(5, 20), pady=(8, 0)
@@ -464,22 +464,13 @@ class AudioSyncGUI:
         ttk.Entry(settings, textvariable=self.export_audio_bitrate_var, width=8).grid(
             row=2, column=5, sticky="w", padx=5, pady=(8, 0)
         )
-        ttk.Label(settings, text="Progress interval (s)").grid(
-            row=3, column=0, sticky="w", pady=(8, 0)
-        )
-        ttk.Entry(settings, textvariable=self.export_progress_interval_var, width=8).grid(
-            row=3, column=1, sticky="w", padx=5, pady=(8, 0)
-        )
-        ttk.Checkbutton(
-            settings, text="Overwrite existing output", variable=self.export_overwrite_var,
-        ).grid(row=3, column=2, columnspan=2, sticky="w", padx=(0, 30), pady=(8, 0))
         ttk.Label(settings, text="End (s, optional)").grid(
-            row=3, column=4, sticky="w", pady=(8, 0)
+            row=3, column=2, sticky="w", pady=(8, 0)
         )
         self.export_end_entry = ttk.Entry(
             settings, textvariable=self.export_end_var, width=10,
         )
-        self.export_end_entry.grid(row=3, column=5, sticky="w", padx=5, pady=(8, 0))
+        self.export_end_entry.grid(row=3, column=3, sticky="w", padx=5, pady=(8, 0))
         self._update_export_range_state()
 
     def _update_export_range_state(self, *_args):
@@ -795,9 +786,6 @@ class AudioSyncGUI:
             bitrate = self.export_audio_bitrate_var.get().strip()
             if not bitrate:
                 raise ValueError("Choose an AAC audio bitrate.")
-            progress_interval = self._number(
-                self.export_progress_interval_var.get(), "Progress interval", 0, strict=True
-            )
             start_text = (self.export_start_var.get().strip()
                           if self.export_reencode_var.get() else "")
             end_text = (self.export_end_var.get().strip()
@@ -818,7 +806,6 @@ class AudioSyncGUI:
                 "--output", str(output),
                 "--sample-rate", str(sample_rate), "--channels", str(channels),
                 "--audio-bitrate", bitrate,
-                "--progress-interval", f"{progress_interval:.15g}",
             ]
             if start_text:
                 command += ["--start-seconds", f"{range_start:.15g}"]
@@ -837,12 +824,10 @@ class AudioSyncGUI:
                 ]
             if ffmpeg_args_text:
                 command += ["--extra-ffmpeg-args", ffmpeg_args_text]
-            if self.export_overwrite_var.get():
-                command.append("--overwrite")
         except ValueError as exc:
             messagebox.showerror("Cannot export video", str(exc))
             return
-        if output.exists() and "--overwrite" not in command:
+        if output.exists():
             overwrite = messagebox.askyesno(
                 "Overwrite existing output?",
                 f"The output file already exists:\n{output}\n\n"

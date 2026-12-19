@@ -53,11 +53,11 @@ The GUI runs the existing scripts as subprocesses and does not replace or duplic
 3. **Export**: choose **WAV files**, **Blender project**, or **Video (MP4)** from the export-type selector. Only the settings and run button for the selected output are shown:
    - **WAV files**: choose an existing alignment, WAV destination, sample rate, channel count, and bit depth.
    - **Blender project**: choose the Blender executable, input/output projects, alignment, video directory, and optional scene settings.
-   - **Video (MP4)**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output and are enabled only when H.264 reencoding is checked. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting. **Extra FFmpeg arguments** accepts additional output options with shell-style quoting; for example, use `-vf "hqdn3d=4:3:6:4.5"` with H.264 reencoding.
+   - **Video (MP4)**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output and are enabled only when H.264 reencoding is checked. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio. **Extra FFmpeg arguments** accepts additional output options with shell-style quoting; for example, use `-vf "hqdn3d=4:3:6:4.5"` with H.264 reencoding.
 
 By default, the GUI writes `alignment.json`, `alignment.txt`, `audio-render-plan.json`, and `synchronized_video.mp4` directly in the selected media directory (normally the video directory). Synchronized WAV files go into its `synchronized_audio` subdirectory.
 
-For video export, an existing destination triggers a confirmation dialog when **Overwrite existing output** is not checked. Accepting replaces only that destination for the current export; declining preserves the file and starts no task. The checkbox bypasses this per-export confirmation.
+For video export, an existing destination always triggers a confirmation dialog. Accepting replaces only that destination for the current export; declining preserves the file and starts no task.
 
 Commands and their output appear in the **Activity** pane. The interface remains responsive while tasks run, and **Stop task** cancels the current process and its children. Paths containing spaces are passed directly to the scripts without shell quoting.
 
