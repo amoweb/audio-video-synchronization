@@ -10,6 +10,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,13 @@ def nonnegative_float(value):
     if not math.isfinite(number) or number < 0:
         raise argparse.ArgumentTypeError("must be a non-negative, finite number")
     return number
+
+
+def ffmpeg_arguments(value):
+    try:
+        return shlex.split(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid argument list: {exc}") from exc
 
 
 def load_alignment(path):
@@ -143,6 +151,10 @@ def build_parser():
                         help="x264 quality, lower is better (default: %(default)s)")
     parser.add_argument("--progress-interval", type=positive_float, default=2.0,
                         help="seconds between progress reports (default: %(default)s)")
+    parser.add_argument(
+        "--extra-ffmpeg-args", type=ffmpeg_arguments, default=[], metavar="ARGUMENTS",
+        help="additional FFmpeg output arguments, with shell-style quoting",
+    )
     parser.add_argument("--overwrite", action="store_true",
                         help="overwrite an existing output (never permits overwriting an input)")
     return parser
@@ -153,6 +165,22 @@ def build_ffmpeg_command(args, reference, segments, concat_list, output, range_b
         args.ffmpeg, "-v", "error", "-y" if args.overwrite else "-n",
         "-f", "concat", "-safe", "0", "-i", str(concat_list),
     ]
+    extra_ffmpeg_args = args.extra_ffmpeg_args
+    extra_video_filters = []
+    if range_bounds is not None and args.reencode_video:
+        # FFmpeg cannot apply -vf to a stream that already comes from a complex
+        # filtergraph. Chain simple output filters after the requested range trim.
+        extra_ffmpeg_args = []
+        index = 0
+        while index < len(args.extra_ffmpeg_args):
+            argument = args.extra_ffmpeg_args[index]
+            if (argument in {"-vf", "-filter:v", "-filter:v:0"}
+                    and index + 1 < len(args.extra_ffmpeg_args)):
+                extra_video_filters.append(args.extra_ffmpeg_args[index + 1])
+                index += 2
+            else:
+                extra_ffmpeg_args.append(argument)
+                index += 1
     filters = []
     audio_labels = []
     for index, segment in enumerate(segments):
@@ -179,10 +207,13 @@ def build_ffmpeg_command(args, reference, segments, concat_list, output, range_b
     if range_bounds is not None:
         range_start, range_end = range_bounds
         if args.reencode_video:
-            filters.append(
-                f"[0:v]trim=start={range_start:.9f}:end={range_end:.9f},"
-                "setpts=PTS-STARTPTS[synchronized_video]"
+            video_filter = (
+                f"trim=start={range_start:.9f}:end={range_end:.9f},"
+                "setpts=PTS-STARTPTS"
             )
+            if extra_video_filters:
+                video_filter += "," + ",".join(extra_video_filters)
+            filters.append(f"[0:v]{video_filter}[synchronized_video]")
             video_output = "[synchronized_video]"
         filters.append(
             f"[joined_audio]atrim=start={range_start:.9f}:end={range_end:.9f},"
@@ -208,7 +239,9 @@ def build_ffmpeg_command(args, reference, segments, concat_list, output, range_b
         "-ar", str(args.sample_rate), "-ac", str(args.channels),
         "-movflags", "+faststart",
     ]
-    command += ["-progress", "pipe:1", "-nostats", str(output)]
+    command += ["-progress", "pipe:1", "-nostats"]
+    command += extra_ffmpeg_args
+    command.append(str(output))
     return command
 
 

@@ -66,6 +66,7 @@ class AudioSyncGUI:
         self.export_channels_var = tk.StringVar(value="2")
         self.export_audio_bitrate_var = tk.StringVar(value="192k")
         self.export_progress_interval_var = tk.StringVar(value="2")
+        self.export_ffmpeg_args_var = tk.StringVar()
         self.export_overwrite_var = tk.BooleanVar(value=False)
         self.export_format_var = tk.StringVar()
         self.coarse_var = tk.StringVar()
@@ -419,9 +420,18 @@ class AudioSyncGUI:
                        self._browse_media_dir)
         self._path_row(tab, 3, "Output MP4:", self.export_output_var,
                        self._browse_export_output, "Save as...")
+        ttk.Label(tab, text="Extra FFmpeg arguments:").grid(
+            row=4, column=0, sticky="w", padx=(0, 8), pady=5
+        )
+        ttk.Entry(tab, textvariable=self.export_ffmpeg_args_var).grid(
+            row=4, column=1, columnspan=2, sticky="ew", pady=5
+        )
+        ttk.Label(
+            tab, text='Example: -vf "hqdn3d=4:3:6:4.5" (requires H.264 reencoding).',
+        ).grid(row=5, column=0, columnspan=3, sticky="w")
 
         settings = ttk.LabelFrame(tab, text="Export settings", padding=10)
-        settings.grid(row=4, column=0, columnspan=3, sticky="ew", pady=12)
+        settings.grid(row=6, column=0, columnspan=3, sticky="ew", pady=12)
         ttk.Checkbutton(
             settings, text="Reencode video as H.264 (otherwise copy the video streams)",
             variable=self.export_reencode_var,
@@ -796,6 +806,12 @@ class AudioSyncGUI:
             range_end = self._number(end_text, "Export end", 0, strict=True) if end_text else None
             if range_end is not None and range_end <= range_start:
                 raise ValueError("Export end must be greater than export start.")
+            ffmpeg_args_text = self.export_ffmpeg_args_var.get().strip()
+            if ffmpeg_args_text:
+                try:
+                    shlex.split(ffmpeg_args_text)
+                except ValueError as exc:
+                    raise ValueError(f"Additional FFmpeg arguments: {exc}") from exc
             command = [
                 sys.executable, str(EXPORT_SCRIPT),
                 "--analysis", str(alignment), "--media-dir", str(media_dir),
@@ -819,6 +835,8 @@ class AudioSyncGUI:
                     "--reencode-video", "--preset", self.export_preset_var.get(),
                     "--crf", str(crf),
                 ]
+            if ffmpeg_args_text:
+                command += ["--extra-ffmpeg-args", ffmpeg_args_text]
             if self.export_overwrite_var.get():
                 command.append("--overwrite")
         except ValueError as exc:

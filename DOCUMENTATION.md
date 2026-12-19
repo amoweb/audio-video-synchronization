@@ -53,7 +53,7 @@ The GUI runs the existing scripts as subprocesses and does not replace or duplic
 3. **Export**: choose **WAV files**, **Blender project**, or **Video (MP4)** from the export-type selector. Only the settings and run button for the selected output are shown:
    - **WAV files**: choose an existing alignment, WAV destination, sample rate, channel count, and bit depth.
    - **Blender project**: choose the Blender executable, input/output projects, alignment, video directory, and optional scene settings.
-   - **Video (MP4)**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output and are enabled only when H.264 reencoding is checked. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting.
+   - **Video (MP4)**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output and are enabled only when H.264 reencoding is checked. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting. **Extra FFmpeg arguments** accepts additional output options with shell-style quoting; for example, use `-vf "hqdn3d=4:3:6:4.5"` with H.264 reencoding.
 
 By default, the GUI writes `alignment.json`, `alignment.txt`, `audio-render-plan.json`, and `synchronized_video.mp4` directly in the selected media directory (normally the video directory). Synchronized WAV files go into its `synchronized_audio` subdirectory.
 
@@ -310,6 +310,20 @@ python3 scripts/export_synchronized_video.py \
   --output synchronized_video.mp4 \
   --reencode-video --preset medium --crf 18
 ```
+
+Use `--extra-ffmpeg-args` to insert additional output arguments immediately before the output
+filename. The option's contents use shell-style quoting. For example:
+
+```bash
+python3 export_synchronized_video.py \
+  --analysis alignment.json \
+  --output denoised_video.mp4 \
+  --reencode-video \
+  --extra-ffmpeg-args '-vf "hqdn3d=4:3:6:4.5"'
+```
+
+Simple `-vf`/`-filter:v` filters are also supported together with a start/end range. Other
+arguments must still be valid for the selected FFmpeg configuration and export settings.
 
 Progress is reported every two seconds by default. `Video remaining` is the duration not yet
 written, while `Encoding ETA (wall clock)` estimates the real waiting time from the actual
