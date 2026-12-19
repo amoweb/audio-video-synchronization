@@ -9,6 +9,7 @@ machine-readable JSON, a portable plain-text report is written by default.
 """
 
 import argparse
+from itertools import combinations
 import json
 import math
 import subprocess
@@ -17,6 +18,10 @@ from pathlib import Path
 import numpy as np
 
 DEFAULT_QUERY_FRACTIONS = (0.04, 0.22, 0.40, 0.58, 0.76, 0.94)
+
+
+class NoReliableFitError(RuntimeError):
+    """Raised when correlation measurements cannot support a trustworthy fit."""
 
 
 def positive_float(value):
@@ -133,9 +138,122 @@ def correlate(reference, query):
     return position, float(score[best])
 
 
-def measure_clip(path, coarse_start, reference, sample_rate, clip_duration, args,
-                 coarse_start_source):
+def fit_alignment(measurements, threshold_seconds, min_fit_points, min_correlation,
+                  clip_name):
+    """Fit only measurements that agree on both offset and linear clock drift.
+
+    A least-squares fit through random correlation peaks can have residuals of
+    seconds while looking superficially plausible. Try many pair-defined lines
+    instead and require enough reliable, mutually consistent inliers.
+    """
+    t = np.array([item["video_time"] for item in measurements])
+    r = np.array([item["reference_time"] for item in measurements])
+    reliable = np.array([
+        abs(item["correlation"]) >= min_correlation for item in measurements
+    ])
+    reliable_indices = np.flatnonzero(reliable)
+    best = None
+    for first, second in combinations(reliable_indices, 2):
+        if t[first] == t[second]:
+            continue
+        slope = (r[second] - r[first]) / (t[second] - t[first])
+        intercept = r[first] - slope * t[first]
+        if not math.isfinite(slope) or not math.isfinite(intercept) or slope <= 0:
+            continue
+        previous_inliers = None
+        for _ in range(len(measurements) + 1):
+            residuals = r - (intercept + slope * t)
+            inliers = reliable & (np.abs(residuals) < threshold_seconds)
+            if inliers.sum() < min_fit_points or np.unique(t[inliers]).size < 2:
+                break
+            if previous_inliers is not None and np.array_equal(inliers, previous_inliers):
+                break
+            slope, intercept = np.polyfit(t[inliers], r[inliers], 1)
+            previous_inliers = inliers
+
+        if not math.isfinite(slope) or not math.isfinite(intercept) or slope <= 0:
+            continue
+        residuals = r - (intercept + slope * t)
+        inliers = reliable & (np.abs(residuals) < threshold_seconds)
+        if inliers.sum() < min_fit_points or np.unique(t[inliers]).size < 2:
+            continue
+        inlier_residuals = np.abs(residuals[inliers])
+        score = (
+            int(inliers.sum()),
+            -float(np.mean(inlier_residuals ** 2)),
+            -float(np.max(inlier_residuals)),
+        )
+        if best is None or score > best[0]:
+            best = (score, slope, intercept, residuals, inliers)
+
+    if best is None:
+        reliable_count = int(reliable.sum())
+        if reliable_count < min_fit_points:
+            detail = (
+                f"only {reliable_count} correlation(s) reached the absolute threshold "
+                f"{min_correlation:g}; {min_fit_points} are required"
+            )
+        else:
+            detail = (
+                f"fewer than {min_fit_points} reliable measurements agree within "
+                f"{threshold_seconds * 1000:g} ms"
+            )
+        raise NoReliableFitError(
+            f"No reliable fit for {clip_name}: {detail}. "
+            "Check that the media and reference recording contain the same audio."
+        )
+
+    _score, slope, intercept, residuals, inliers = best
+    return slope, intercept, residuals, inliers
+
+
+def locate_clip(path, reference, sample_rate, clip_duration, args):
+    """Locate a clip in the entire reference using lower-rate correlations."""
     query_length = min(args.query_length, clip_duration)
+    if query_length <= 0:
+        raise RuntimeError(f"No audio duration available in {path}")
+
+    measurements = []
+    print(f"Searching the entire reference for {path.name}...", flush=True)
+    for fraction in args.query_fractions:
+        video_time = min(clip_duration * fraction, clip_duration - query_length)
+        query = decode(path, sample_rate, args.ffmpeg, video_time, query_length)
+        match, score = correlate(reference, query)
+        reference_time = match / sample_rate
+        measurements.append({
+            "video_time": video_time,
+            "reference_time": reference_time,
+            "correlation": score,
+        })
+        print(
+            f"  Global match: video={video_time:.3f}s, "
+            f"reference={reference_time:.3f}s, correlation={score:.4f}",
+            flush=True,
+        )
+
+    # A low-rate global peak only needs to seed the accurate local measurements.
+    # Consensus across separated queries prevents an isolated noise peak from
+    # becoming the coarse start; measure_clip still applies the strict final fit.
+    slope, intercept, _residuals, inliers = fit_alignment(
+        measurements,
+        threshold_seconds=0.25,
+        min_fit_points=args.min_fit_points,
+        min_correlation=args.min_correlation,
+        clip_name=f"{path.name} global search",
+    )
+    print(
+        f"Global estimate for {path.name}: {intercept:.6f}s "
+        f"({int(inliers.sum())} agreeing queries, slope {slope:.9f}); "
+        "refining at full analysis rate...",
+        flush=True,
+    )
+    return intercept
+
+
+def measure_clip(path, coarse_start, reference, sample_rate, clip_duration, args,
+                 coarse_start_source, query_length=None):
+    requested_query_length = args.query_length if query_length is None else query_length
+    query_length = min(requested_query_length, clip_duration)
     if query_length <= 0:
         raise RuntimeError(f"No audio duration available in {path}")
 
@@ -161,30 +279,19 @@ def measure_clip(path, coarse_start, reference, sample_rate, clip_duration, args
             "correlation": score,
         })
 
-    t = np.array([item["video_time"] for item in measurements])
-    r = np.array([item["reference_time"] for item in measurements])
-    if np.unique(t).size < 2:
-        raise RuntimeError(f"Not enough distinct query positions to fit drift for {path}")
-    slope, intercept = np.polyfit(t, r, 1)
-    residuals = r - (intercept + slope * t)
-
-    # Reject accidental low-correlation matches, then refit. Normal residual spread
-    # should be well below one millisecond; periodic audio can cause outliers.
     threshold_seconds = args.fit_residual_threshold_ms / 1000.0
-    good = np.abs(residuals) < threshold_seconds
-    used_for_fit = np.ones(len(measurements), dtype=bool)
-    if good.sum() >= args.min_fit_points and not good.all():
-        slope, intercept = np.polyfit(t[good], r[good], 1)
-        residuals = r - (intercept + slope * t)
-        used_for_fit = good
-
-    if not math.isfinite(slope) or not math.isfinite(intercept) or slope <= 0:
-        raise RuntimeError(f"The fitted reference rate is not positive and finite for {path}")
+    slope, intercept, residuals, used_for_fit = fit_alignment(
+        measurements,
+        threshold_seconds=threshold_seconds,
+        min_fit_points=args.min_fit_points,
+        min_correlation=args.min_correlation,
+        clip_name=path.name,
+    )
 
     for measurement, residual, use in zip(measurements, residuals, used_for_fit):
         measurement["fit_residual_ms"] = float(residual * 1000)
         measurement["used_for_fit"] = bool(use)
-        if abs(measurement["correlation"]) < 0.04 or abs(measurement["fit_residual_ms"]) > 5:
+        if not use:
             print("  Check: " + json.dumps(measurement), flush=True)
 
     return {
@@ -194,6 +301,7 @@ def measure_clip(path, coarse_start, reference, sample_rate, clip_duration, args
         "duration": clip_duration,
         "coarse_reference_start": coarse_start,
         "coarse_start_source": coarse_start_source,
+        "query_length_seconds": query_length,
         "reference_at_video_start": float(intercept),
         "reference_seconds_per_video_second": float(slope),
         "clock_difference_ppm": float((slope - 1) * 1e6),
@@ -250,6 +358,9 @@ def build_parser():
     parser.add_argument("--no-text-output", action="store_true", help="only write JSON")
     parser.add_argument("--sample-rate", type=positive_int, default=8000,
                         help="analysis sample rate in Hz (default: %(default)s)")
+    parser.add_argument("--coarse-sample-rate", type=positive_int, default=1000,
+                        help="lower sample rate for automatic full-reference search "
+                             "(default: %(default)s)")
     parser.add_argument("--query-length", type=positive_float, default=20.0,
                         help="duration of each query in seconds (default: %(default)s)")
     parser.add_argument("--search-pad", type=nonnegative_float, default=1.5,
@@ -258,9 +369,14 @@ def build_parser():
                         default=list(DEFAULT_QUERY_FRACTIONS), metavar="F1,F2,...",
                         help="relative query positions in each video (default: %(default)s)")
     parser.add_argument("--fit-residual-threshold-ms", type=positive_float, default=5.0,
-                        help="outlier rejection threshold in milliseconds (default: %(default)s)")
+                        help="maximum residual for accepted fit points in milliseconds "
+                             "(default: %(default)s)")
     parser.add_argument("--min-fit-points", type=positive_int, default=4,
-                        help="minimum inliers required before refitting (default: %(default)s)")
+                        help="minimum reliable measurements in an accepted fit "
+                             "(default: %(default)s)")
+    parser.add_argument("--min-correlation", type=nonnegative_float, default=0.04,
+                        help="minimum absolute correlation for a fit measurement "
+                             "(default: %(default)s)")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="ffmpeg executable (default: %(default)s)")
     parser.add_argument("--ffprobe", default="ffprobe", help="ffprobe executable (default: %(default)s)")
     return parser
@@ -301,6 +417,7 @@ def main(argv=None):
 
     all_results = {}
     previous_result = None
+    coarse_reference = None
     for path, provided_start in args.videos:
         clip_duration = media_duration(path, args.ffprobe)
         if provided_start is None:
@@ -314,10 +431,49 @@ def main(argv=None):
         else:
             coarse_start = provided_start
             coarse_start_source = "provided"
-        result = measure_clip(
-            path, coarse_start, reference, args.sample_rate, clip_duration, args,
-            coarse_start_source,
-        )
+        try:
+            result = measure_clip(
+                path, coarse_start, reference, args.sample_rate, clip_duration, args,
+                coarse_start_source,
+            )
+        except NoReliableFitError as local_error:
+            print(f"{local_error}\nFalling back to automatic global search.", flush=True)
+            if coarse_reference is None:
+                print(
+                    f"Decoding reference for global search at "
+                    f"{args.coarse_sample_rate} Hz...",
+                    flush=True,
+                )
+                coarse_reference = decode(
+                    args.reference, args.coarse_sample_rate, args.ffmpeg,
+                )
+                if coarse_reference.size < 2:
+                    parser.error("the reference contains no decodable global-search audio")
+            initial_coarse_start = coarse_start
+            initial_coarse_source = coarse_start_source
+            coarse_start = locate_clip(
+                path, coarse_reference, args.coarse_sample_rate, clip_duration, args,
+            )
+            try:
+                result = measure_clip(
+                    path, coarse_start, reference, args.sample_rate, clip_duration, args,
+                    "global_search",
+                )
+            except NoReliableFitError as refined_error:
+                longer_query = min(clip_duration, max(60.0, args.query_length * 3))
+                if longer_query <= min(args.query_length, clip_duration):
+                    raise
+                print(
+                    f"{refined_error}\nRetrying the precise fit with "
+                    f"{longer_query:g}s queries...",
+                    flush=True,
+                )
+                result = measure_clip(
+                    path, coarse_start, reference, args.sample_rate, clip_duration, args,
+                    "global_search", query_length=longer_query,
+                )
+            result["initial_coarse_reference_start"] = initial_coarse_start
+            result["initial_coarse_start_source"] = initial_coarse_source
         previous_result = result
         all_results[path.name] = result
         print(json.dumps({

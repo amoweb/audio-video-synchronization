@@ -93,7 +93,7 @@ class AudioSyncGUI:
         activity.grid(row=1, column=0, sticky="nsew", padx=10, pady=(5, 3))
         activity.columnconfigure(0, weight=1)
         activity.rowconfigure(0, weight=1)
-        self.log = tk.Text(activity, height=11, wrap="word", state="disabled")
+        self.log = tk.Text(activity, height=8, wrap="word", state="disabled")
         self.log.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(activity, orient="vertical", command=self.log.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")

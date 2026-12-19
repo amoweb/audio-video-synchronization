@@ -98,7 +98,7 @@ python3 scripts/measure_audio_drift.py \
   --video C0005.MP4
 ```
 
-For the first clip, the coarse start is the approximate reference time corresponding to video time zero. It only needs to place the query within `--search-pad` of the correct match.
+For the first clip, the coarse start is the approximate reference time corresponding to video time zero. A local search first covers `--search-pad` on either side. If no reliable local fit is found, the script automatically correlates separated queries with the entire reference at a lower sample rate, requires those matches to agree on one offset, and then refines that estimate at the full analysis rate. Thus an unavailable rough estimate can be entered as `0`; an accurate estimate avoids the additional global search. Automatic results use `coarse_start_source=global_search` and retain the original estimate in `initial_coarse_reference_start`. If the globally located clip still lacks enough precise fit points, the fit is retried with queries at least three times longer (minimum 60 seconds, capped by the clip duration), and `query_length_seconds` records the duration used.
 
 For each subsequent clip without `=SECONDS`, the script uses the previous clip's fitted `reference_at_video_end` as its coarse start. This automatically accounts for the durations and fitted clock rates of all preceding clips. The JSON and text reports identify these starts as `coarse_start_source=inferred_from_previous_clip`.
 
@@ -133,13 +133,21 @@ Useful analysis parameters:
 
 | Option | Default | Purpose |
 |---|---:|---|
-| `--sample-rate HZ` | `8000` | Mono analysis sample rate; it does not alter source files. |
+| `--sample-rate HZ` | `8000` | Mono analysis sample rate for the precise fit. |
+| `--coarse-sample-rate HZ` | `1000` | Lower rate used for the automatic full-reference search. |
 | `--query-length SECONDS` | `20` | Audio duration used for each correlation. |
 | `--search-pad SECONDS` | `1.5` | Search margin on either side of the expected match. |
 | `--query-fractions F1,F2,...` | `0.04,0.22,0.40,0.58,0.76,0.94` | Relative positions sampled in each clip. |
-| `--fit-residual-threshold-ms MS` | `5` | Residual threshold used to reject bad matches before refitting. |
-| `--min-fit-points N` | `4` | Minimum inliers needed for that refit. |
+| `--fit-residual-threshold-ms MS` | `5` | Maximum residual for a measurement to belong to the accepted fit. |
+| `--min-fit-points N` | `4` | Minimum reliable, mutually consistent measurements required. |
+| `--min-correlation SCORE` | `0.04` | Minimum absolute correlation for a measurement to enter the fit. |
 | `--no-text-output` | off | Write JSON only. |
+
+Measurements below the absolute correlation threshold are excluded. The precise fit requires
+at least `--min-fit-points` measurements supporting one linear model within
+`--fit-residual-threshold-ms`. The global search also requires several separated queries to
+agree before it can seed that precise fit. If both stages fail, the command reports an error
+instead of writing an unreliable alignment; check that both recordings contain the same audio.
 
 Use `python3 scripts/measure_audio_drift.py --help` for the complete CLI. Video basenames must be unique because they identify clips in the JSON output.
 
