@@ -46,13 +46,14 @@ Launch the graphical interface with the same Python environment used for the dep
 python3 scripts/audio_sync_gui.py
 ```
 
-The GUI runs the existing scripts as subprocesses and does not replace or duplicate their synchronization logic. It has five tabs:
+The GUI runs the existing scripts as subprocesses and does not replace or duplicate their synchronization logic. It is a three-step wizard with **Previous** and **Next** buttons:
 
-1. **Media**: choose the reference audio, add/remove videos, and reorder them with **Move up/down**. Select a clip to edit its reference-start override. An empty first start means `0`; leave later contiguous clips empty to infer their starts, and set another value after a gap or overlap.
+1. **Media** is shown first: choose the reference audio, add/remove videos, and reorder them with **Move up/down**. Select a clip to edit its reference-start override. An empty first start means `0`; leave later contiguous clips empty to infer their starts, and set another value after a gap or overlap.
 2. **Measure drift**: choose the alignment JSON destination and analysis settings. The matching plain-text report is generated automatically.
-3. **Render WAV**: choose an existing alignment, WAV destination, sample rate, channel count, and bit depth.
-4. **Apply in Blender**: choose the Blender executable, input/output projects, alignment, video directory, and optional scene settings.
-5. **Export video**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output and are enabled only when H.264 reencoding is checked. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting.
+3. **Export**: choose **WAV files**, **Blender project**, or **Video (MP4)** from the export-type selector. Only the settings and run button for the selected output are shown:
+   - **WAV files**: choose an existing alignment, WAV destination, sample rate, channel count, and bit depth.
+   - **Blender project**: choose the Blender executable, input/output projects, alignment, video directory, and optional scene settings.
+   - **Video (MP4)**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output and are enabled only when H.264 reencoding is checked. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting.
 
 By default, the GUI writes `alignment.json`, `alignment.txt`, `audio-render-plan.json`, and `synchronized_video.mp4` directly in the selected media directory (normally the video directory). Synchronized WAV files go into its `synchronized_audio` subdirectory.
 

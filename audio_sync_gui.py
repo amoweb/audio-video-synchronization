@@ -67,11 +67,13 @@ class AudioSyncGUI:
         self.export_audio_bitrate_var = tk.StringVar(value="192k")
         self.export_progress_interval_var = tk.StringVar(value="2")
         self.export_overwrite_var = tk.BooleanVar(value=False)
+        self.export_format_var = tk.StringVar()
         self.coarse_var = tk.StringVar()
         self.status_var = tk.StringVar(value="Add a reference recording and video clips to begin.")
 
         self.coarse_var.trace_add("write", self._coarse_changed)
         self.export_reencode_var.trace_add("write", self._update_export_range_state)
+        self.export_format_var.trace_add("write", self._export_format_changed)
         self._build_menu()
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._close)
@@ -91,18 +93,28 @@ class AudioSyncGUI:
         self.root.rowconfigure(0, weight=3)
         self.root.rowconfigure(1, weight=1)
 
-        notebook = ttk.Notebook(self.root)
-        notebook.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 5))
-        self.videos_tab = self._notebook_tab(notebook, "1. Media")
-        self.measure_tab = self._notebook_tab(notebook, "2. Measure drift")
-        self.render_tab = self._notebook_tab(notebook, "3. Render WAV")
-        self.blender_tab = self._notebook_tab(notebook, "4. Apply in Blender")
-        self.export_tab = self._notebook_tab(notebook, "5. Export video")
-        self._build_videos_tab()
-        self._build_measure_tab()
-        self._build_render_tab()
-        self._build_blender_tab()
-        self._build_export_tab()
+        wizard = ttk.Frame(self.root)
+        wizard.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 5))
+        wizard.columnconfigure(0, weight=1)
+        wizard.rowconfigure(1, weight=1)
+        self.step_var = tk.StringVar()
+        ttk.Label(wizard, textvariable=self.step_var, font="TkHeadingFont").grid(
+            row=0, column=0, sticky="w", padx=12, pady=(0, 5)
+        )
+        self.page_host = ttk.Frame(wizard)
+        self.page_host.grid(row=1, column=0, sticky="nsew")
+        self.page_host.columnconfigure(0, weight=1)
+        self.page_host.rowconfigure(0, weight=1)
+
+        self.pages = []
+        self.page_titles = ("Media", "Measure drift", "Export")
+        self.current_page_index = None
+        self.media_page = self._wizard_page()
+        self.measure_page = self._wizard_page()
+        self.export_page = self._wizard_page()
+        self._build_media_page()
+        self._build_measure_page()
+        self._build_export_page()
 
         activity = ttk.LabelFrame(self.root, text="Activity", padding=8)
         activity.grid(row=1, column=0, sticky="nsew", padx=10, pady=(5, 3))
@@ -122,14 +134,61 @@ class AudioSyncGUI:
         self.cancel_button = ttk.Button(controls, text="Stop task", command=self._cancel,
                                         state="disabled")
         self.cancel_button.grid(row=0, column=2)
+        self.previous_button = ttk.Button(
+            controls, text="Previous", command=self._previous_page,
+        )
+        self.previous_button.grid(row=0, column=3, padx=(16, 4))
+        self.next_button = ttk.Button(controls, text="Next", command=self._next_page)
+        self.next_button.grid(row=0, column=4)
         ttk.Label(controls, textvariable=self.status_var).grid(row=1, column=0,
-            columnspan=3, sticky="ew", pady=(6, 0))
+            columnspan=5, sticky="ew", pady=(6, 0))
+        self._show_page(0)
+        self._set_initial_window_size()
 
-    def _notebook_tab(self, notebook, title):
-        frame = ttk.Frame(notebook, padding=12)
-        notebook.add(frame, text=title)
+    def _wizard_page(self):
+        frame = ttk.Frame(self.page_host, padding=12)
         frame.columnconfigure(1, weight=1)
+        self.pages.append(frame)
         return frame
+
+    def _show_page(self, index):
+        if not 0 <= index < len(self.pages):
+            return
+        if self.current_page_index is not None:
+            self.pages[self.current_page_index].grid_remove()
+        self.current_page_index = index
+        self.pages[index].grid(row=0, column=0, sticky="nsew")
+        self.step_var.set(f"Step {index + 1} of {len(self.pages)}: {self.page_titles[index]}")
+        self.previous_button.configure(state="disabled" if index == 0 else "normal")
+        self.next_button.configure(state="disabled" if index == len(self.pages) - 1 else "normal")
+
+    def _previous_page(self):
+        if self.current_page_index is not None:
+            self._show_page(self.current_page_index - 1)
+
+    def _next_page(self):
+        if self.current_page_index is not None:
+            self._show_page(self.current_page_index + 1)
+
+    def _set_initial_window_size(self):
+        initial_page = self.current_page_index
+        initial_export = self.export_format_var.get()
+        width, height = 1050, 800
+        for index, page in enumerate(self.pages):
+            self._show_page(index)
+            if page is self.export_page:
+                for export_format in self.export_formats:
+                    self.export_format_var.set(export_format)
+                    self.root.update_idletasks()
+                    width = max(width, self.root.winfo_reqwidth())
+                    height = max(height, self.root.winfo_reqheight())
+            else:
+                self.root.update_idletasks()
+                width = max(width, self.root.winfo_reqwidth())
+                height = max(height, self.root.winfo_reqheight())
+        self.export_format_var.set(initial_export)
+        self._show_page(initial_page)
+        self.root.geometry(f"{width}x{height}")
 
     def _path_row(self, parent, row, label, variable, browse_command, button="Browse..."):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=5)
@@ -138,8 +197,8 @@ class AudioSyncGUI:
             row=row, column=2, padx=(8, 0), pady=5
         )
 
-    def _build_videos_tab(self):
-        tab = self.videos_tab
+    def _build_media_page(self):
+        tab = self.media_page
         tab.rowconfigure(2, weight=1)
         self._path_row(tab, 0, "Reference audio:", self.reference_var, self._browse_reference)
         ttk.Label(
@@ -191,8 +250,8 @@ class AudioSyncGUI:
             text="For later clips, empty means infer from the previous clip. Set a value after a gap or overlap.",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-    def _build_measure_tab(self):
-        tab = self.measure_tab
+    def _build_measure_page(self):
+        tab = self.measure_page
         ttk.Label(
             tab, text="Measure precise offsets and clock drift. This also creates a plain-text report.",
             wraplength=800,
@@ -216,11 +275,77 @@ class AudioSyncGUI:
             )
         self._run_button(tab, 4, "Measure audio drift", self._measure)
 
-    def _build_render_tab(self):
-        tab = self.render_tab
+    def _build_export_page(self):
+        page = self.export_page
+        page.rowconfigure(1, weight=1)
+        chooser = ttk.LabelFrame(page, text="Choose an export", padding=10)
+        chooser.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 12))
+        ttk.Label(chooser, text="Export type:").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.export_format_combo = ttk.Combobox(
+            chooser, textvariable=self.export_format_var, state="readonly", width=22,
+            values=("WAV files", "Blender project", "Video (MP4)"),
+        )
+        self.export_format_combo.grid(row=0, column=1, sticky="w")
         ttk.Label(
-            tab, text="Render synchronized WAV files without Blender. Uses the Media tab's reference "
-                     "when supplied, otherwise the path stored in the alignment.",
+            chooser,
+            text="Select the output to create; only its settings are shown below.",
+            wraplength=650,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+        self.export_panel_host = ttk.Frame(page)
+        self.export_panel_host.grid(row=1, column=0, columnspan=3, sticky="nsew")
+        self.export_panel_host.columnconfigure(0, weight=1)
+        self.export_panel_host.rowconfigure(0, weight=1)
+        self.render_panel = self._export_panel()
+        self.blender_panel = self._export_panel()
+        self.video_panel = self._export_panel()
+        self._build_render_panel()
+        self._build_blender_panel()
+        self._build_video_panel()
+        self.export_formats = {
+            "WAV files": (
+                self.render_panel, "Render synchronized WAV files", self._render,
+            ),
+            "Blender project": (
+                self.blender_panel, "Apply synchronization in Blender", self._apply_blender,
+            ),
+            "Video (MP4)": (
+                self.video_panel, "Export synchronized video", self._export_video,
+            ),
+        }
+        self.export_run_button = ttk.Button(
+            page, text="", command=self._run_selected_export,
+        )
+        self.export_run_button.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(15, 5))
+        self.run_buttons.append(self.export_run_button)
+        self.export_format_var.set("Video (MP4)")
+
+    def _export_panel(self):
+        panel = ttk.Frame(self.export_panel_host)
+        panel.columnconfigure(1, weight=1)
+        return panel
+
+    def _export_format_changed(self, *_args):
+        selected = self.export_format_var.get()
+        if selected not in self.export_formats:
+            return
+        for name, (panel, _text, _command) in self.export_formats.items():
+            if name == selected:
+                panel.grid(row=0, column=0, sticky="nsew")
+            else:
+                panel.grid_remove()
+        _panel, text, _command = self.export_formats[selected]
+        self.export_run_button.configure(text=text)
+
+    def _run_selected_export(self):
+        _panel, _text, command = self.export_formats[self.export_format_var.get()]
+        command()
+
+    def _build_render_panel(self):
+        tab = self.render_panel
+        ttk.Label(
+            tab, text="Render synchronized WAV files without Blender. Uses the Media page's reference "
+                      "when supplied, otherwise the path stored in the alignment.",
             wraplength=800,
         ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 12))
         self._path_row(tab, 1, "Alignment JSON:", self.alignment_var,
@@ -242,10 +367,9 @@ class AudioSyncGUI:
         ttk.Checkbutton(tab, text="Overwrite existing WAV files", variable=self.overwrite_var).grid(
             row=4, column=0, columnspan=3, sticky="w"
         )
-        self._run_button(tab, 5, "Render synchronized WAV files", self._render)
 
-    def _build_blender_tab(self):
-        tab = self.blender_tab
+    def _build_blender_panel(self):
+        tab = self.blender_panel
         ttk.Label(
             tab, text="Apply an existing alignment to a Blender project. The output defaults to a "
                      "separate .synced.blend file, leaving the input untouched.",
@@ -279,13 +403,12 @@ class AudioSyncGUI:
             ttk.Checkbutton(options, text=text, variable=variable).grid(
                 row=row, column=0, columnspan=4, sticky="w", pady=(5, 0)
             )
-        self._run_button(tab, 7, "Apply synchronization in Blender", self._apply_blender)
 
-    def _build_export_tab(self):
-        tab = self.export_tab
+    def _build_video_panel(self):
+        tab = self.video_panel
         ttk.Label(
             tab, text="Concatenate the aligned videos into one MP4 with synchronized reference "
-                      "audio. Uses the Media tab's reference when supplied, otherwise the path "
+                      "audio. Uses the Media page's reference when supplied, otherwise the path "
                       "stored in the alignment. Optional start/end positions apply to the "
                       "concatenated output and are enabled for H.264 reencoding.",
             wraplength=800,
@@ -348,7 +471,6 @@ class AudioSyncGUI:
         )
         self.export_end_entry.grid(row=3, column=5, sticky="w", padx=5, pady=(8, 0))
         self._update_export_range_state()
-        self._run_button(tab, 5, "Export synchronized video", self._export_video)
 
     def _update_export_range_state(self, *_args):
         state = "normal" if self.export_reencode_var.get() else "disabled"
@@ -806,11 +928,13 @@ class AudioSyncGUI:
             "1. In Media, choose the reference audio and add videos in recording order.\n\n"
             "2. Optionally enter the first video's approximate reference start in seconds. "
             "Empty means 0. Leave contiguous later clips empty; set a value after a gap.\n\n"
-            "3. Use Measure drift to create alignment.json and alignment.txt.\n\n"
-            "4. Optionally use Render WAV, or open Apply in Blender and select your project.\n\n"
-            "5. Use Export video to concatenate the clips and their synchronized audio into "
-            "one MP4. Choose stream copy for speed or H.264 reencoding for compatibility. "
+            "3. Select Next to open Measure drift and create alignment.json and alignment.txt.\n\n"
+            "4. Select Next to open Export. Choose WAV files to render synchronized audio, "
+            "Blender project to synchronize a Blender project, or Video (MP4) to concatenate "
+            "the clips with synchronized audio. Complete the settings shown for that export.\n\n"
+            "Video export offers stream copy for speed or H.264 reencoding for compatibility. "
             "Optional start/end positions select a range when H.264 reencoding is enabled.\n\n"
+            "Use Previous and Next to move between steps without clearing your entries. "
             "The existing Python scripts run as subprocesses; their output appears in Activity.",
         )
 
