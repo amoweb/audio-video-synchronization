@@ -4,20 +4,24 @@ FRENCH. Sychronisation d'une piste audio avec des clips vidéos et application a
 
 These scripts synchronize one continuous reference recording with the audio from one or more video clips. They estimate a constant offset **and** a linear clock-rate difference for every clip.
 
-The workflow has three independent stages:
+The workflow has four independent stages:
 
 1. **`measure_audio_drift.py`** measures synchronization and writes JSON plus a portable plain-text report.
 2. **`render_synced_audio.py`** renders one synchronized WAV per video with FFmpeg (no Blender required).
 3. **`apply_blender_sync.py`** applies the same measurements to Blender Video Sequencer strips.
+4. **`export_synchronized_video.py`** concatenates the videos and their synchronized reference audio into one MP4.
 
-The measurement and rendering scripts can be used without Blender. The Blender script consumes the same JSON file but is optional.
+The measurement, WAV-rendering, and video-export scripts can be used without Blender. The Blender script consumes the same JSON file but is optional.
+
+This Blender project is composed of 5 videos
+![Blender project](images/blender.png)
 
 ## Requirements
 
 - Python 3.9 or newer
 - [NumPy](https://numpy.org/) for `measure_audio_drift.py`
 - `ffmpeg` and `ffprobe` on `PATH` (or supplied with `--ffmpeg` / `--ffprobe`)
-- An FFmpeg build with the **`rubberband` audio filter** for `render_synced_audio.py`
+- An FFmpeg build with the **`rubberband` audio filter** for `render_synced_audio.py` and `export_synchronized_video.py`
 - Blender with the Video Sequencer `strips` and sound-retiming APIs for `apply_blender_sync.py`; it was originally developed against Blender 5.3
 
 Install the Python dependencies in the environment used to run the scripts:
@@ -42,14 +46,17 @@ Launch the graphical interface with the same Python environment used for the dep
 python3 scripts/audio_sync_gui.py
 ```
 
-The GUI runs the existing scripts as subprocesses and does not replace or duplicate their synchronization logic. It has four tabs:
+The GUI runs the existing scripts as subprocesses and does not replace or duplicate their synchronization logic. It has five tabs:
 
 1. **Media**: choose the reference audio, add/remove videos, and reorder them with **Move up/down**. Select a clip to edit its reference-start override. An empty first start means `0`; leave later contiguous clips empty to infer their starts, and set another value after a gap or overlap.
 2. **Measure drift**: choose the alignment JSON destination and analysis settings. The matching plain-text report is generated automatically.
 3. **Render WAV**: choose an existing alignment, WAV destination, sample rate, channel count, and bit depth.
 4. **Apply in Blender**: choose the Blender executable, input/output projects, alignment, video directory, and optional scene settings.
+5. **Export video**: choose the alignment, video directory, and MP4 destination, then export the concatenated clips with synchronized reference audio. Optional start/end fields select only part of the concatenated output. Choose fast lossless video-stream copying or H.264 reencoding with preset and CRF controls, and configure AAC audio and progress reporting.
 
-By default, the GUI writes `alignment.json`, `alignment.txt`, and `audio-render-plan.json` directly in the selected media directory (normally the video directory). Synchronized WAV files go into its `synchronized_audio` subdirectory.
+By default, the GUI writes `alignment.json`, `alignment.txt`, `audio-render-plan.json`, and `synchronized_video.mp4` directly in the selected media directory (normally the video directory). Synchronized WAV files go into its `synchronized_audio` subdirectory.
+
+For video export, an existing destination triggers a confirmation dialog when **Overwrite existing output** is not checked. Accepting replaces only that destination for the current export; declining preserves the file and starts no task. The checkbox bypasses this per-export confirmation.
 
 Commands and their output appear in the **Activity** pane. The interface remains responsive while tasks run, and **Stop task** cancels the current process and its children. Paths containing spaces are passed directly to the scripts without shell quoting.
 
@@ -253,3 +260,67 @@ NOTE. You can do this manually by adding one reference audio per video. For each
 - `--fit-scene-to-videos` and `--require-contiguous` are opt-in; general projects need not have contiguous movies or a scene range determined by them.
 
 When `.blend` filenames or media directories contain spaces, quote the paths in the shell. In particular, run the examples from the project root so `--media-dir .` resolves to the directory containing the video files.
+
+## 4. Export one synchronized MP4
+
+`export_synchronized_video.py` uses the same alignment JSON without requiring Blender. It
+concatenates videos in alignment order and replaces their original sound with the matching
+reference-audio segment for each clip, including its measured offset and pitch-corrected
+clock-drift adjustment:
+
+```bash
+python3 scripts/export_synchronized_video.py \
+  --analysis alignment.json \
+  --media-dir . \
+  --output synchronized_video.mp4
+```
+
+`--media-dir` is optional. Without it, a video beside the alignment is preferred, then the
+`video_path` recorded in the JSON is used. The reference path is likewise inferred from the
+alignment unless `--reference` is supplied. If `--output` is omitted, the script writes
+`synchronized_video.mp4` beside the alignment. Existing outputs require `--overwrite`, and an
+output is never allowed to overwrite an input video or the reference recording.
+
+To export only part of the concatenated result, provide its start and/or end in seconds:
+
+```bash
+python3 scripts/export_synchronized_video.py \
+  --analysis alignment.json \
+  --output excerpt.mp4 \
+  --start-seconds 120 \
+  --end-seconds 300
+```
+
+Positions refer to the concatenated video, not to an individual source clip. The start defaults
+to zero and the end defaults to the end of the last clip. With H.264 reencoding, the requested
+end is exclusive and cuts are precise. Without reencoding, `--ffprobe` uses `-read_intervals`
+to inspect only short intervals around the requested bounds, expanding them only when no
+keyframe is found. Identical interval reads are reused. Both bounds are adjusted to nearby
+keyframes and printed so the approximation is explicit; unrelated parts of the videos are not
+scanned. Audio uses those same adjusted bounds to remain synchronized. Progress uses the
+selected range duration rather than the full concatenated duration.
+
+By default, video streams are copied without reencoding or quality loss. This requires streams
+compatible with FFmpeg's concat demuxer, as is normally the case for clips from one camera.
+Audio defaults to stereo AAC at 48 kHz and 192 kbit/s. Use `--audio-bitrate`, `--channels`, and
+`--sample-rate` to change those settings. To reencode the video as H.264 instead, use:
+
+```bash
+python3 scripts/export_synchronized_video.py \
+  --analysis alignment.json \
+  --output synchronized_video.mp4 \
+  --reencode-video --preset medium --crf 18
+```
+
+Progress is reported every two seconds by default. `Video remaining` is the duration not yet
+written, while `Encoding ETA (wall clock)` estimates the real waiting time from the actual
+elapsed time and output duration processed so far:
+
+```text
+Video remaining: 00:45:00.0 | Encoding ETA (wall clock): 00:05:00.0 | Video processed: 00:15:00.0/01:00:00.0 | Elapsed: 00:01:40.0 | Speed: 9.00x
+```
+
+The ETA naturally fluctuates with encoding load and is unavailable until some output has been
+written. Use `--progress-interval SECONDS` to change the reporting period. As with the WAV
+renderer, `--tail-seconds` supplies extra reference audio to rubberband before exact trimming.
+See `python3 scripts/export_synchronized_video.py --help` for all options.

@@ -19,6 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 MEASURE_SCRIPT = SCRIPT_DIR / "measure_audio_drift.py"
 RENDER_SCRIPT = SCRIPT_DIR / "render_synced_audio.py"
 BLENDER_SCRIPT = SCRIPT_DIR / "apply_blender_sync.py"
+EXPORT_SCRIPT = SCRIPT_DIR / "export_synchronized_video.py"
 
 
 class AudioSyncGUI:
@@ -55,6 +56,17 @@ class AudioSyncGUI:
         self.add_missing_var = tk.BooleanVar(value=True)
         self.fit_scene_var = tk.BooleanVar(value=False)
         self.contiguous_var = tk.BooleanVar(value=False)
+        self.export_output_var = tk.StringVar(value=str(base / "synchronized_video.mp4"))
+        self.export_start_var = tk.StringVar()
+        self.export_end_var = tk.StringVar()
+        self.export_reencode_var = tk.BooleanVar(value=False)
+        self.export_preset_var = tk.StringVar(value="medium")
+        self.export_crf_var = tk.StringVar(value="18")
+        self.export_rate_var = tk.StringVar(value="48000")
+        self.export_channels_var = tk.StringVar(value="2")
+        self.export_audio_bitrate_var = tk.StringVar(value="192k")
+        self.export_progress_interval_var = tk.StringVar(value="2")
+        self.export_overwrite_var = tk.BooleanVar(value=False)
         self.coarse_var = tk.StringVar()
         self.status_var = tk.StringVar(value="Add a reference recording and video clips to begin.")
 
@@ -84,10 +96,12 @@ class AudioSyncGUI:
         self.measure_tab = self._notebook_tab(notebook, "2. Measure drift")
         self.render_tab = self._notebook_tab(notebook, "3. Render WAV")
         self.blender_tab = self._notebook_tab(notebook, "4. Apply in Blender")
+        self.export_tab = self._notebook_tab(notebook, "5. Export video")
         self._build_videos_tab()
         self._build_measure_tab()
         self._build_render_tab()
         self._build_blender_tab()
+        self._build_export_tab()
 
         activity = ttk.LabelFrame(self.root, text="Activity", padding=8)
         activity.grid(row=1, column=0, sticky="nsew", padx=10, pady=(5, 3))
@@ -266,6 +280,72 @@ class AudioSyncGUI:
             )
         self._run_button(tab, 7, "Apply synchronization in Blender", self._apply_blender)
 
+    def _build_export_tab(self):
+        tab = self.export_tab
+        ttk.Label(
+            tab, text="Concatenate the aligned videos into one MP4 with synchronized reference "
+                      "audio. Uses the Media tab's reference when supplied, otherwise the path "
+                      "stored in the alignment. Optional start/end positions apply to the "
+                      "concatenated output; stream-copy cuts snap to nearby keyframes.",
+            wraplength=800,
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 12))
+        self._path_row(tab, 1, "Alignment JSON:", self.alignment_var,
+                       self._browse_alignment_input)
+        self._path_row(tab, 2, "Video directory:", self.media_dir_var,
+                       self._browse_media_dir)
+        self._path_row(tab, 3, "Output MP4:", self.export_output_var,
+                       self._browse_export_output, "Save as...")
+
+        settings = ttk.LabelFrame(tab, text="Export settings", padding=10)
+        settings.grid(row=4, column=0, columnspan=3, sticky="ew", pady=12)
+        ttk.Checkbutton(
+            settings, text="Reencode video as H.264 (otherwise copy the video streams)",
+            variable=self.export_reencode_var,
+        ).grid(row=0, column=0, columnspan=6, sticky="w", pady=(0, 8))
+        ttk.Label(settings, text="x264 preset").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(
+            settings, textvariable=self.export_preset_var, state="readonly", width=11,
+            values=("ultrafast", "superfast", "veryfast", "faster", "fast", "medium",
+                    "slow", "slower", "veryslow"),
+        ).grid(row=1, column=1, sticky="w", padx=(5, 20))
+        ttk.Label(settings, text="CRF").grid(row=1, column=2, sticky="w")
+        ttk.Spinbox(settings, textvariable=self.export_crf_var, from_=0, to=51, width=6).grid(
+            row=1, column=3, sticky="w", padx=5
+        )
+        ttk.Label(settings, text="Start (s, optional)").grid(row=1, column=4, sticky="w")
+        ttk.Entry(settings, textvariable=self.export_start_var, width=10).grid(
+            row=1, column=5, sticky="w", padx=5
+        )
+        ttk.Label(settings, text="Sample rate (Hz)").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(settings, textvariable=self.export_rate_var, width=10).grid(
+            row=2, column=1, sticky="w", padx=(5, 20), pady=(8, 0)
+        )
+        ttk.Label(settings, text="Channels").grid(row=2, column=2, sticky="w", pady=(8, 0))
+        ttk.Combobox(
+            settings, textvariable=self.export_channels_var, values=("1", "2"),
+            state="readonly", width=6,
+        ).grid(row=2, column=3, sticky="w", padx=(5, 20), pady=(8, 0))
+        ttk.Label(settings, text="AAC bitrate").grid(row=2, column=4, sticky="w", pady=(8, 0))
+        ttk.Entry(settings, textvariable=self.export_audio_bitrate_var, width=8).grid(
+            row=2, column=5, sticky="w", padx=5, pady=(8, 0)
+        )
+        ttk.Label(settings, text="Progress interval (s)").grid(
+            row=3, column=0, sticky="w", pady=(8, 0)
+        )
+        ttk.Entry(settings, textvariable=self.export_progress_interval_var, width=8).grid(
+            row=3, column=1, sticky="w", padx=5, pady=(8, 0)
+        )
+        ttk.Checkbutton(
+            settings, text="Overwrite existing output", variable=self.export_overwrite_var,
+        ).grid(row=3, column=2, columnspan=2, sticky="w", padx=(0, 30), pady=(8, 0))
+        ttk.Label(settings, text="End (s, optional)").grid(
+            row=3, column=4, sticky="w", pady=(8, 0)
+        )
+        ttk.Entry(settings, textvariable=self.export_end_var, width=10).grid(
+            row=3, column=5, sticky="w", padx=5, pady=(8, 0)
+        )
+        self._run_button(tab, 5, "Export synchronized video", self._export_video)
+
     def _run_button(self, parent, row, text, command):
         button = ttk.Button(parent, text=text, command=command)
         button.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(15, 5))
@@ -275,6 +355,7 @@ class AudioSyncGUI:
         self.alignment_var.set(str(directory / "alignment.json"))
         self.wav_output_var.set(str(directory / "synchronized_audio"))
         self.media_dir_var.set(str(directory))
+        self.export_output_var.set(str(directory / "synchronized_video.mp4"))
 
     def _browse_reference(self):
         filename = filedialog.askopenfilename(
@@ -333,6 +414,15 @@ class AudioSyncGUI:
         directory = filedialog.askdirectory(title="Choose directory containing video files")
         if directory:
             self.media_dir_var.set(directory)
+
+    def _browse_export_output(self):
+        filename = filedialog.asksaveasfilename(
+            title="Save synchronized video", defaultextension=".mp4",
+            initialfile=Path(self.export_output_var.get()).name or "synchronized_video.mp4",
+            filetypes=(("MP4 videos", "*.mp4"), ("All files", "*")),
+        )
+        if filename:
+            self.export_output_var.set(filename)
 
     def _add_videos(self):
         filenames = filedialog.askopenfilenames(
@@ -548,6 +638,74 @@ class AudioSyncGUI:
             return
         self._start_task(command)
 
+    def _export_video(self):
+        try:
+            alignment = self._existing_file(self.alignment_var.get(), "alignment JSON file")
+            media_dir = Path(self.media_dir_var.get().strip()).expanduser().resolve()
+            if not media_dir.is_dir():
+                raise ValueError("Choose an existing video directory.")
+            if not self.export_output_var.get().strip():
+                raise ValueError("Choose an output MP4 path.")
+            output = Path(self.export_output_var.get().strip()).expanduser().resolve()
+            sample_rate = self._integer(self.export_rate_var.get(), "Audio sample rate")
+            channels = self._integer(self.export_channels_var.get(), "Channel count")
+            if channels not in {1, 2}:
+                raise ValueError("Channel count must be 1 or 2.")
+            bitrate = self.export_audio_bitrate_var.get().strip()
+            if not bitrate:
+                raise ValueError("Choose an AAC audio bitrate.")
+            progress_interval = self._number(
+                self.export_progress_interval_var.get(), "Progress interval", 0, strict=True
+            )
+            start_text = self.export_start_var.get().strip()
+            end_text = self.export_end_var.get().strip()
+            range_start = self._number(start_text, "Export start") if start_text else 0.0
+            range_end = self._number(end_text, "Export end", 0, strict=True) if end_text else None
+            if range_end is not None and range_end <= range_start:
+                raise ValueError("Export end must be greater than export start.")
+            command = [
+                sys.executable, str(EXPORT_SCRIPT),
+                "--analysis", str(alignment), "--media-dir", str(media_dir),
+                "--output", str(output),
+                "--sample-rate", str(sample_rate), "--channels", str(channels),
+                "--audio-bitrate", bitrate,
+                "--progress-interval", f"{progress_interval:.15g}",
+            ]
+            if start_text:
+                command += ["--start-seconds", f"{range_start:.15g}"]
+            if range_end is not None:
+                command += ["--end-seconds", f"{range_end:.15g}"]
+            if self.reference_var.get().strip():
+                reference = self._existing_file(self.reference_var.get(), "reference audio file")
+                command += ["--reference", str(reference)]
+            if self.export_reencode_var.get():
+                crf = self._integer(self.export_crf_var.get(), "CRF")
+                if crf > 51:
+                    raise ValueError("CRF must be between 0 and 51.")
+                command += [
+                    "--reencode-video", "--preset", self.export_preset_var.get(),
+                    "--crf", str(crf),
+                ]
+            if self.export_overwrite_var.get():
+                command.append("--overwrite")
+        except ValueError as exc:
+            messagebox.showerror("Cannot export video", str(exc))
+            return
+        if output.exists() and "--overwrite" not in command:
+            overwrite = messagebox.askyesno(
+                "Overwrite existing output?",
+                f"The output file already exists:\n{output}\n\n"
+                "Do you want to replace it? This cannot be undone.",
+                icon=messagebox.WARNING,
+                default=messagebox.NO,
+                parent=self.root,
+            )
+            if not overwrite:
+                self.status_var.set("Export cancelled; existing output preserved.")
+                return
+            command.append("--overwrite")
+        self._start_task(command)
+
     def _start_task(self, command):
         if self.process is not None:
             messagebox.showinfo("Task running", "Wait for the current task to finish or stop it first.")
@@ -639,6 +797,9 @@ class AudioSyncGUI:
             "Empty means 0. Leave contiguous later clips empty; set a value after a gap.\n\n"
             "3. Use Measure drift to create alignment.json and alignment.txt.\n\n"
             "4. Optionally use Render WAV, or open Apply in Blender and select your project.\n\n"
+            "5. Use Export video to concatenate the clips and their synchronized audio into "
+            "one MP4. Choose stream copy for speed or H.264 reencoding for compatibility. "
+            "Optional start/end positions select a range; stream-copy cuts snap to keyframes.\n\n"
             "The existing Python scripts run as subprocesses; their output appears in Activity.",
         )
 
